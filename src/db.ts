@@ -46,6 +46,7 @@ interface PartRaw {
   state?: {
     input?: unknown;
     output?: unknown;
+    error?: unknown;
     title?: unknown;
     status?: unknown;
     metadata?: { output?: unknown };
@@ -126,6 +127,23 @@ function normalizeTokens(v: unknown): unknown {
   const parsed = parseJsonSafe<unknown>(v, null);
   if (parsed !== null && typeof parsed === "object") return parsed;
   return v || null;
+}
+
+/** 応答が API エラーや中断で終わったときの message.data.error（{name, data:{message}}）を
+ * 表示用に畳む。message を持たない種類（MessageOutputLengthError）は name だけになる */
+function normalizeMessageError(
+  name: unknown,
+  message: unknown,
+): Record<string, unknown> | null {
+  const n = typeof name === "string" ? name : "";
+  const m = truncate(typeof message === "string" ? message : "");
+  if (!n && !m.text) return null;
+  return {
+    name: n,
+    message: m.text,
+    truncated: m.truncated,
+    fullLength: m.fullLength,
+  };
 }
 
 /** patch の files を検索側（substr(json_extract(p.data,'$.files'),1,2000)）と同じ量に
@@ -302,6 +320,8 @@ function selectMessagesFast(db: DatabaseSync, sessionId: string): Row[] {
   // json_extract で取り出し、巨大な本文を JS に持ち込まない（実測 61ms → 5.6倍差）。
   // json_extract はオブジェクトを JSON テキストで返すため、tokens だけ後段で
   // 小さくパースして従来の形に戻す。
+  // error は丸ごと取らず name と message だけにする（APIError は data.responseBody に
+  // 応答本文を持ち、大きくなり得る）。
   return db
     .prepare(
       `SELECT id, session_id, time_created, time_updated,
@@ -311,7 +331,9 @@ function selectMessagesFast(db: DatabaseSync, sessionId: string): Row[] {
         json_extract(data, '$.model.modelID') AS model_model_id,
         json_extract(data, '$.tokens') AS tokens,
         json_extract(data, '$.cost') AS cost,
-        json_extract(data, '$.finish') AS finish
+        json_extract(data, '$.finish') AS finish,
+        json_extract(data, '$.error.name') AS error_name,
+        json_extract(data, '$.error.data.message') AS error_message
        FROM message
        WHERE session_id = ? ORDER BY time_created ASC, id ASC`,
     )
@@ -334,6 +356,10 @@ function selectMessagesLegacy(db: DatabaseSync, sessionId: string): Row[] {
     // 破損・"null"・"123" は parseJsonSafe の fallback（{}）へ寄せられるため throw しない
     const meta = parseJsonSafe<Row>(m.data, {});
     const model = meta.model;
+    const error = meta.error as
+      | { name?: unknown; data?: { message?: unknown } | null }
+      | null
+      | undefined;
     return {
       id: m.id,
       session_id: m.session_id,
@@ -356,6 +382,8 @@ function selectMessagesLegacy(db: DatabaseSync, sessionId: string): Row[] {
           : (meta.tokens ?? null),
       cost: meta.cost ?? null,
       finish: meta.finish ?? null,
+      error_name: error?.name ?? null,
+      error_message: error?.data?.message ?? null,
     };
   });
 }
@@ -403,9 +431,9 @@ export function getSessionDetail(
   return { session, messages: normMessages };
 }
 
-/** selectMessagesFast / selectMessagesLegacy の両経路を従来の返却 shape に畳む。
- * 返却フィールド（id / role / time_* / agent / modelID / tokens / cost / finish / parts）は
- * 従来と一字一句変えないこと */
+/** selectMessagesFast / selectMessagesLegacy の両経路を同じ返却 shape に畳む。
+ * 返却フィールド（id / role / time_* / agent / modelID / tokens / cost / finish / error /
+ * parts）は経路によって変えないこと */
 function toMessageMeta(
   m: Row,
   partsByMessage: Map<string, Record<string, unknown>[]>,
@@ -420,6 +448,7 @@ function toMessageMeta(
     tokens: normalizeTokens(m.tokens),
     cost: m.cost ?? null,
     finish: m.finish || null,
+    error: normalizeMessageError(m.error_name, m.error_message),
     parts: partsByMessage.get(String(m.id)) || [],
   };
 }
@@ -465,6 +494,12 @@ function normalizePart(row: Row, raw: PartRaw): Record<string, unknown> {
       outputStr =
         typeof metaOut === "string" ? metaOut : JSON.stringify(metaOut);
     }
+    // 失敗したツール（status: "error"）は output を持たず、文言は state.error に入る。
+    // 途中までの出力が metadata.output に残ることがあるため output とは別に返す
+    let errorStr = "";
+    if (typeof st.error === "string") errorStr = st.error;
+    else if (st.error != null) errorStr = JSON.stringify(st.error);
+    const tErr = truncate(errorStr, 8000);
     const tIn = truncate(inputStr, 4000);
     const tOut = truncate(outputStr || "", 8000);
     base.tool = raw.tool || "";
@@ -476,6 +511,11 @@ function normalizePart(row: Row, raw: PartRaw): Record<string, unknown> {
     base.output = tOut.text;
     base.outputTruncated = tOut.truncated || false;
     base.outputFullLength = tOut.fullLength || outputStr.length;
+    if (errorStr) {
+      base.error = tErr.text;
+      base.errorTruncated = tErr.truncated;
+      base.errorFullLength = errorStr.length;
+    }
   } else if (raw.type === "patch") {
     // files は詳細側も検索側と同じ 2000 文字 cap（実測 最大 63,742 バイト）
     base.files = Array.isArray(raw.files) ? capFiles(raw.files) : [];
@@ -571,6 +611,7 @@ export function searchParts(
       ${guard("m.data", "json_extract(m.data, '$.role')")} AS mrole,
       substr(json_extract(p.data, '$.text'), 1, 8000) AS t_text,
       substr(json_extract(p.data, '$.state.input'), 1, 4000) AS t_input,
+      substr(json_extract(p.data, '$.state.error'), 1, 8000) AS t_error,
       substr(json_extract(p.data, '$.state.output'), 1, 8000) AS t_output,
       substr(json_extract(p.data, '$.state.metadata.output'), 1, 8000) AS t_metaout,
       substr(json_extract(p.data, '$.files'), 1, 2000) AS t_files,
@@ -608,7 +649,12 @@ export function searchParts(
     if (ptype === "text" || ptype === "reasoning") {
       full = str(r.t_text);
     } else if (ptype === "tool") {
-      full = [ptitle || "", str(r.t_input), str(r.t_output) || str(r.t_metaout)]
+      full = [
+        ptitle || "",
+        str(r.t_input),
+        str(r.t_error),
+        str(r.t_output) || str(r.t_metaout),
+      ]
         .filter(Boolean)
         .join("\n");
     } else if (ptype === "patch") {

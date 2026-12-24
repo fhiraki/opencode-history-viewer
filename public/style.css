@@ -621,6 +621,20 @@ details.part .part-body {
   background: rgba(167, 139, 250, 0.12);
   color: #cdbcfd;
 }
+/* 失敗したツールのエラー欄と、エラーで終わった応答 */
+.part.msg-error {
+  border-color: rgba(249, 112, 102, 0.45);
+  border-left: 3px solid var(--danger);
+}
+.part-head.error-head {
+  background: rgba(249, 112, 102, 0.1);
+  color: var(--danger);
+}
+/* 種類名（APIError 等）は大文字化すると読めないため元の表記のまま出す */
+.error-name {
+  letter-spacing: 0;
+  text-transform: none;
+}
 details.part {
   padding: 0;
 }

@@ -127,6 +127,10 @@ interface ApiPart {
   output?: string;
   outputTruncated?: boolean;
   outputFullLength?: number;
+  // 失敗したツールだけが持つ（state.error）
+  error?: string;
+  errorTruncated?: boolean;
+  errorFullLength?: number;
   files?: string[];
   agent?: string;
   command?: string;
@@ -148,6 +152,13 @@ interface ApiMessage {
     reasoning?: number;
     cache?: { read?: number; write?: number };
     total?: number;
+  } | null;
+  // API エラーや中断で終わった応答だけが持つ。name と message は片方が空のことがある
+  error?: {
+    name: string;
+    message: string;
+    truncated?: boolean;
+    fullLength?: number;
   } | null;
   parts: ApiPart[];
 }
@@ -561,17 +572,19 @@ function renderMessage(m: ApiMessage, terms: string[]): string {
       .map((p) => renderWorkPart(p, terms))
       .filter(Boolean)
       .join("");
-    if (!answerHtml && !workHtml) return "";
+    const errorHtml = renderMessageError(m.error);
+    if (!answerHtml && !workHtml && !errorHtml) return "";
     // 回答なし（作業のみ）のメッセージは行数を食うため、
-    // msg-headと作業ログ概要を1行に合体させ、その行自体を開閉スイッチにする
-    if (!answerHtml) {
+    // msg-headと作業ログ概要を1行に合体させ、その行自体を開閉スイッチにする。
+    // エラーで終わったものは、閉じたままでも理由が見えるよう通常の形で描画する
+    if (!answerHtml && !errorHtml) {
       return `<details class="msg work-only" data-message-id="${esc(m.id)}"><summary class="msg-head">${msgHeadInner(m)}
       <span class="work-summary">${esc(worklogSummaryText(workParts))}</span></summary><div class="worklog-body">${workHtml}</div></details>`;
     }
     const worklog = workHtml
       ? `<details class="part worklog"><summary>${esc(worklogSummaryText(workParts))}</summary><div class="worklog-body">${workHtml}</div></details>`
       : "";
-    return `<div class="msg" data-message-id="${esc(m.id)}">${head}${answerHtml}${worklog}</div>`;
+    return `<div class="msg" data-message-id="${esc(m.id)}">${head}${answerHtml}${errorHtml}${worklog}</div>`;
   }
   if (m.role === "user") {
     const parts = m.parts
@@ -589,6 +602,15 @@ function renderMessage(m: ApiMessage, terms: string[]): string {
     .join("");
   if (!parts) return "";
   return `<div class="msg" data-message-id="${esc(m.id)}">${head}${parts}</div>`;
+}
+
+// 応答がエラーで終わった理由。パーツではないため data-part-id は持たない
+function renderMessageError(error: ApiMessage["error"]): string {
+  if (!error) return "";
+  const body = error.message
+    ? `<div class="part-body">${esc(error.message)}${error.truncated ? `<div class="muted">… (${Number(error.fullLength || 0).toLocaleString("en-US")} chars total, truncated)</div>` : ""}</div>`
+    : "";
+  return `<div class="part msg-error"><div class="part-head error-head">Error${error.name ? `<span class="error-name">${esc(error.name)}</span>` : ""}</div>${body}</div>`;
 }
 
 function renderAnswerPart(p: ApiPart, terms: string[]): string {
@@ -616,12 +638,20 @@ function renderWorkPart(p: ApiPart, terms: string[]): string {
   if (p.type === "tool") {
     const label =
       `${esc(p.tool)} ${esc(p.title || "")} ${esc(p.status || "")}`.trim();
+    const errorHtml = p.error
+      ? `<div class="part-head error-head">Error${p.errorTruncated ? ` (showing part of ${Number(p.errorFullLength || 0).toLocaleString("en-US")} chars)` : ""}</div><div class="part-body lazy-hl" data-lang="plaintext">${esc(p.error)}</div>`
+      : "";
+    // 失敗したツールは出力を持たないことが多い。空の Output 欄は出さない
+    const outputHtml =
+      p.error && !p.output
+        ? ""
+        : `<div class="part-head">Output${p.outputTruncated ? ` (showing part of ${Number(p.outputFullLength || 0).toLocaleString("en-US")} chars)` : ""}</div><div class="part-body lazy-hl" data-lang="${esc(toolOutputLang(p))}">${esc((p.output || "").slice(0, 8000))}</div>`;
     // 巨大セッション対策: ツール詳細は閉じた状態で描画し、ハイライトも
     // details を開いた時に遅延実行する（全ツール出力を一括で highlight.js に
     // 通すと数秒かかる）。lazy-hl の textContent を hydrate 時に渡す
     return `<details class="part work-item" data-part-id="${esc(p.id)}"><summary>🔧 ${label}</summary>
       <div class="part-head">Input${p.inputTruncated ? " (truncated)" : ""}</div><div class="part-body lazy-hl" data-lang="json">${esc(prettyJson(p.input || ""))}</div>
-      <div class="part-head">Output${p.outputTruncated ? ` (showing part of ${Number(p.outputFullLength || 0).toLocaleString("en-US")} chars)` : ""}</div><div class="part-body lazy-hl" data-lang="${esc(toolOutputLang(p))}">${esc((p.output || "").slice(0, 8000))}</div>
+      ${errorHtml}${outputHtml}
     </details>`;
   }
   if (p.type === "subtask") {

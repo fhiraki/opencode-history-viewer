@@ -490,7 +490,7 @@ describe("searchParts snippet", () => {
 
 describe("malformed JSON rows", () => {
   // 途中で切れた行。json_extract は throw するため、1行でもクエリ全体が失敗していた
-  const breakRows = (db: ReturnType<typeof fixture>): void => {
+  const breakRows = (db: DatabaseSync): void => {
     insertPart(db, "badText", '{"type":"text","text":"alpha broken');
     insertPart(db, "badTool", '{"type":"tool","callID":"c');
     db.prepare(
@@ -808,6 +808,7 @@ describe("getSessionDetail message meta", () => {
         tokens: { input: 3, output: 2, reasoning: 1 },
         cost: 0.125,
         finish: "stop",
+        error: null,
         parts: [],
       });
       const m2 = detail.messages[1];
@@ -910,13 +911,171 @@ describe("getSessionDetail message meta", () => {
   });
 });
 
+describe("errors", () => {
+  type ErrorDetail = {
+    messages: {
+      id: string;
+      error: unknown;
+      parts: Record<string, unknown>[];
+    }[];
+  };
+  const insertMessage = (
+    db: DatabaseSync,
+    id: string,
+    at: number,
+    data: string,
+  ): void => {
+    db.prepare(
+      `INSERT INTO message (id, session_id, time_created, time_updated, data)
+       VALUES (?, 's2', ?, ?, ?)`,
+    ).run(id, at, at, data);
+  };
+  const errorsById = (db: DatabaseSync) => {
+    const detail = getSessionDetail(db, "s2") as unknown as ErrorDetail | null;
+    assert.ok(detail);
+    return new Map(detail.messages.map((m) => [m.id, m.error]));
+  };
+
+  it("returns the error of a failed tool and keeps its partial output", () => {
+    const db = fixture();
+    try {
+      insertPart(db, "eOnly", {
+        type: "tool",
+        tool: "read",
+        state: {
+          status: "error",
+          input: { filePath: "/x" },
+          error: "ENOENT x",
+        },
+      });
+      insertPart(db, "ePartial", {
+        type: "tool",
+        tool: "bash",
+        state: {
+          status: "error",
+          input: { command: "make" },
+          error: "E".repeat(9000),
+          metadata: { output: "partial line" },
+        },
+      });
+      const detail = getSessionDetail(
+        db,
+        "s3",
+      ) as unknown as ErrorDetail | null;
+      const parts = new Map(
+        detail?.messages.flatMap((m) => m.parts).map((p) => [String(p.id), p]),
+      );
+      const only = parts.get("eOnly");
+      assert.equal(only?.status, "error");
+      assert.equal(only?.error, "ENOENT x");
+      assert.equal(only?.errorTruncated, false);
+      assert.equal(only?.output, "");
+      const partial = parts.get("ePartial");
+      assert.equal(String(partial?.error).length, 8000);
+      assert.equal(partial?.errorTruncated, true);
+      assert.equal(partial?.errorFullLength, 9000);
+      assert.equal(partial?.output, "partial line");
+      // 成功したツールには error を付けない
+      assert.equal("error" in (parts.get("p4") ?? {}), false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("shows the tool error in the search snippet", () => {
+    const db = fixture();
+    try {
+      insertPart(db, "eHit", {
+        type: "tool",
+        tool: "bash",
+        state: {
+          status: "error",
+          input: { command: "p".repeat(1000) },
+          error: "spawn zzfail ENOENT",
+        },
+      });
+      const { total, hits } = searchParts(db, { q: "zzfail" });
+      assert.equal(total, 1);
+      assert.equal(hits[0]?.part_id, "eHit");
+      assert.match(String(hits[0]?.snippet), /spawn zzfail ENOENT/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("returns the error that ended a response without its response body", () => {
+    const db = fixture();
+    try {
+      insertMessage(
+        db,
+        "eApi",
+        1,
+        JSON.stringify({
+          role: "assistant",
+          error: {
+            name: "APIError",
+            data: {
+              message: "rate limited",
+              statusCode: 429,
+              responseBody: "SECRETBODY",
+            },
+          },
+        }),
+      );
+      // MessageOutputLengthError の data には message が無い
+      insertMessage(
+        db,
+        "eLen",
+        2,
+        '{"role":"assistant","error":{"name":"MessageOutputLengthError","data":{}}}',
+      );
+      insertMessage(
+        db,
+        "eLong",
+        3,
+        JSON.stringify({
+          role: "assistant",
+          error: { name: "UnknownError", data: { message: "L".repeat(9000) } },
+        }),
+      );
+      insertMessage(db, "eNull", 4, '{"role":"assistant","error":null}');
+      const fast = errorsById(db);
+      const api = {
+        name: "APIError",
+        message: "rate limited",
+        truncated: false,
+        fullLength: undefined,
+      };
+      assert.deepEqual(fast.get("eApi"), api);
+      assert.deepEqual(fast.get("eLen"), {
+        ...api,
+        name: "MessageOutputLengthError",
+        message: "",
+      });
+      assert.deepEqual(fast.get("eLong"), {
+        name: "UnknownError",
+        message: "L".repeat(8000),
+        truncated: true,
+        fullLength: 9000,
+      });
+      assert.equal(fast.get("eNull"), null);
+      assert.equal(fast.get("m3"), null);
+
+      // 壊れた行があると JS パース経路に切り替わる。結果は変わらない
+      insertMessage(db, "eBroken", 5, '{"role":"assistant","error":{"na');
+      const legacy = errorsById(db);
+      assert.equal(legacy.get("eBroken"), null);
+      legacy.delete("eBroken");
+      assert.deepEqual(legacy, fast);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("patch files caps", () => {
   type PatchPart = { id: string; files?: unknown };
-  const insertPatch = (
-    db: ReturnType<typeof fixture>,
-    id: string,
-    files: unknown[],
-  ) => {
+  const insertPatch = (db: DatabaseSync, id: string, files: unknown[]) => {
     db.prepare(
       `INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
        VALUES (?, ?, ?, ?, ?, ?)`,

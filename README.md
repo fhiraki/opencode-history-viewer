@@ -57,7 +57,7 @@ If the DB file is missing, the server exits with an error and tells you to set `
 
 ### Features
 
-- **Sessions**: filter by title / directory / project, sorted by updated or created. Selecting a session replays the conversation, tool calls, and reasoning steps in chronological order.
+- **Sessions**: filter by title / directory / project, sorted by updated or created. Selecting a session replays the conversation, tool calls, and reasoning steps in chronological order, including the error text of failed tools and of responses that ended in an API error or were aborted.
 - **Search**: full-text search over message bodies, tool inputs/outputs, reasoning text, tool titles, and patch file lists (space-separated terms are ANDed). Click a result to jump to the session with the match highlighted.
 - **Timeline**: per-day counts of sessions, messages, and cost. Click a day to filter the session list.
 - **Stats**: totals for sessions / messages / cost / tokens, plus per-project, per-model, and top-tools breakdowns.
@@ -178,7 +178,7 @@ DB ファイルが存在しない場合、サーバーはエラーを表示し�
 
 ### 機能
 
-- **セッション**: タイトル・ディレクトリ・プロジェクトで絞り込み、更新順／作成順に一覧表示。選択すると当時の会話・ツール呼び出し・推論過程を時系列で再現します
+- **セッション**: タイトル・ディレクトリ・プロジェクトで絞り込み、更新順／作成順に一覧表示。選択すると当時の会話・ツール呼び出し・推論過程を時系列で再現します。失敗したツールのエラー内容と、API エラーや中断で終わった応答の理由も表示します
 - **検索**: 本文・ツール入出力・推論テキスト・ツールタイトル・パッチのファイル一覧から全文検索（スペース区切りは AND）。結果クリックで該当セッションへジャンプしハイライト表示します
 - **タイムライン**: 日別にセッション数・発言数・コストを集計。日をクリックするとその日のセッションに絞り込めます
 - **統計**: 総セッション数・メッセージ数・コスト・トークン、プロジェクト別・モデル別集計、ツール利用 TOP を表示します
