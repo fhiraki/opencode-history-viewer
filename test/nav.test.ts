@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveNavIndex } from "../src/shared/nav.ts";
+import { isAtLanding, navLanding, resolveNavIndex } from "../src/shared/nav.ts";
 
 describe("resolveNavIndex", () => {
   it("returns 0 when there are no anchors", () => {
@@ -27,5 +27,32 @@ describe("resolveNavIndex", () => {
     // Infinity は全アンカーを通過して末尾へ張り付くのを防ぐ
     assert.equal(resolveNavIndex([10, 20, 30], Number.POSITIVE_INFINITY), 0);
     assert.equal(resolveNavIndex([-30, -10, 5], Number.POSITIVE_INFINITY), 1);
+  });
+});
+
+describe("navLanding", () => {
+  it("leaves a small gap above the anchor", () => {
+    assert.equal(navLanding(500, 2000), 488);
+  });
+  it("stops at the ends of the scroll range", () => {
+    assert.equal(navLanding(5, 2000), 0);
+    assert.equal(navLanding(1990, 1800), 1800);
+    assert.equal(navLanding(300, 0), 0);
+  });
+});
+
+describe("isAtLanding", () => {
+  it("allows for sub-pixel rounding of scrollTop", () => {
+    assert.equal(isAtLanding(488.5, 488), true);
+    assert.equal(isAtLanding(470, 488), false);
+  });
+  it("recognizes the last short messages that cannot reach the top", () => {
+    // 末尾の3件はどれも最下部（1800）が着地点。位置だけの判定では手前の番号になる
+    const offsets = [0, 900, 1850, 1900, 1950];
+    assert.equal(resolveNavIndex(offsets, 1800 + 80), 2);
+    for (const offset of offsets.slice(2)) {
+      assert.equal(isAtLanding(1800, navLanding(offset, 1800)), true);
+    }
+    assert.equal(isAtLanding(1800, navLanding(offsets[1], 1800)), false);
   });
 });

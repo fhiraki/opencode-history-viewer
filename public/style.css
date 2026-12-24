@@ -244,6 +244,23 @@ main {
   min-width: 0;
   max-width: 100%;
 }
+/* 絞り込み中のプロジェクト（Search / Timeline）。押すと解除する */
+.project-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  background: rgba(91, 157, 255, 0.1);
+  border-color: rgba(91, 157, 255, 0.35);
+}
+.project-scope[hidden] {
+  display: none;
+}
+.project-scope-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .muted {
   color: var(--muted);
 }

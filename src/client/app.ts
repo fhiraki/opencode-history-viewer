@@ -13,7 +13,7 @@ import {
   shortenHome,
   tokensTotal,
 } from "../shared/format.ts";
-import { resolveNavIndex } from "../shared/nav.ts";
+import { isAtLanding, navLanding, resolveNavIndex } from "../shared/nav.ts";
 import {
   highlightTokens,
   markPlainTextHtml,
@@ -220,6 +220,11 @@ document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => {
   b.addEventListener("click", () => switchTab(b.dataset.tab ?? ""));
 });
 function switchTab(name: string): void {
+  // 検索結果はページ全体のスクロールで読むため、離れる前の位置を控える
+  if (state.tab === "search" && name !== "search") {
+    searchScrollY = window.scrollY;
+  }
+  const changed = state.tab !== name;
   state.tab = name;
   document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => {
     const active = b.dataset.tab === name;
@@ -233,7 +238,7 @@ function switchTab(name: string): void {
   if (name === "sessions") resetListScroll();
   if (name === "timeline") loadTimeline();
   if (name === "stats") loadStats();
-  if (name === "search") loadSearch();
+  if (name === "search" && changed) showSearch();
 }
 
 // iOS 風セグメントコントロール: 選択中ボタンへインジケーターをスライドさせる
@@ -255,6 +260,7 @@ async function loadProjects() {
     const o = document.createElement("option");
     o.value = p.id;
     const label = p.worktree || p.id;
+    o.dataset.label = label;
     o.textContent = `${label} (${p.sessionCount})`;
     sel.appendChild(o);
   }
@@ -743,13 +749,40 @@ $("nextPage").addEventListener("click", () => {
   if (state.offset + state.limit < state.total) state.offset += state.limit;
   loadSessions();
 });
-// プロジェクトは一覧と検索で共有する。検索のページ位置も戻さないと、
+// プロジェクトは一覧・検索・タイムラインで共有する。検索のページ位置も戻さないと、
 // 件数が減ったときに存在しないページを要求して「No results found.」になる
 function setProject(project: string): void {
   state.project = project;
   state.offset = 0;
   state.searchOffset = 0;
+  $select("projectFilter").value = project;
+  renderProjectScope();
 }
+// 選択欄は Sessions にしか無いため、Search と Timeline には絞り込み中であることを
+// 示し、その場で解除できるボタンを出す（黙って絞ると、他プロジェクトに無いと誤解する）
+function renderProjectScope(): void {
+  const label =
+    [...$select("projectFilter").options].find((o) => o.value === state.project)
+      ?.dataset.label ?? state.project;
+  document
+    .querySelectorAll<HTMLButtonElement>(".project-scope")
+    .forEach((b) => {
+      b.hidden = !state.project;
+      b.title = `${label}\nClick to show all projects`;
+      b.innerHTML = `<span class="project-scope-name">Project: ${esc(shortenHome(label, state.home))}</span><span aria-hidden="true">✕</span>`;
+      b.setAttribute("aria-label", `Project: ${label}. Show all projects`);
+    });
+}
+document.querySelectorAll(".project-scope").forEach((b) => {
+  b.addEventListener("click", () => {
+    setProject("");
+    // ボタンが消えてフォーカスを失うため、表示中のタブへ移す
+    $(`tabBtn-${state.tab}`).focus();
+    loadSessions();
+    if (state.tab === "search") loadSearch();
+    if (state.tab === "timeline") loadTimeline();
+  });
+});
 $("projectFilter").addEventListener("change", () => {
   setProject($select("projectFilter").value);
   loadSessions();
@@ -774,6 +807,7 @@ $("reloadBtn").addEventListener("click", async () => {
   btn.disabled = true;
   try {
     statsCache = null;
+    searchShown = "";
     await loadProjects();
     // loadProjects が option を作り直すため、選択中のプロジェクトを復元する
     const sel = $select("projectFilter");
@@ -797,6 +831,25 @@ $("reloadBtn").addEventListener("click", async () => {
 });
 
 // ---------- 全文検索 ----------
+// 描画済み（取得中を含む）の検索条件。全文検索は同期 API の全走査なので、結果を開いて
+// タブを戻っただけでは再検索しない。Sessions の Reload と検索の失敗で破棄する
+let searchShown = "";
+let searchScrollY = 0;
+function searchParams(): string {
+  return new URLSearchParams({
+    q: state.searchQ,
+    limit: "50",
+    offset: String(state.searchOffset),
+    project: state.project,
+  }).toString();
+}
+function showSearch(): void {
+  if (searchShown && searchShown === searchParams()) {
+    window.scrollTo(0, searchScrollY);
+    return;
+  }
+  loadSearch();
+}
 async function runSearch() {
   const q = $input("searchInput").value.trim();
   state.searchQ = q;
@@ -807,6 +860,7 @@ async function loadSearch() {
   const my = ++searchSeq;
   const box = $("searchResults");
   if (!state.searchQ) {
+    searchShown = "";
     box.innerHTML = `<p class="muted">Enter keywords to search.</p>`;
     $("searchCount").textContent = "";
     $("searchCount").title = "";
@@ -816,12 +870,8 @@ async function loadSearch() {
     return;
   }
   box.innerHTML = `<p class="muted">Searching…</p>`;
-  const params = new URLSearchParams({
-    q: state.searchQ,
-    limit: "50",
-    offset: String(state.searchOffset),
-    project: state.project,
-  });
+  const params = searchParams();
+  searchShown = params;
   let data: { hits: SearchHit[]; total: number; home?: string };
   try {
     data = await api<{ hits: SearchHit[]; total: number; home?: string }>(
@@ -829,6 +879,7 @@ async function loadSearch() {
     );
   } catch (e) {
     if (my !== searchSeq) return;
+    searchShown = "";
     box.innerHTML = `<p>Search failed: ${esc(e instanceof Error ? e.message : String(e))}</p>`;
     $("searchCount").textContent = "";
     $("searchCount").title = "";
@@ -969,10 +1020,16 @@ let navPos = 0;
 // レイアウトが変わる操作（details 開閉・リサイズ・フォント確定）で無効化し、
 // 次回スクロール時に一度だけ測り直す
 let navOffsets: number[] | null = null;
+// ナビのボタンで移動中の着地点。スムーズスクロールの途中で位置から番号を求めると、
+// まだ通過していない移動先より前の番号に戻るため、着くまで同期を止める。
+// until は、着地できないまま同期が止まり続けるのを防ぐ期限
+let navMove: { top: number; until: number } | null = null;
+const NAV_MOVE_MAX_MS = 1500;
 
 function buildNav(): void {
   navAnchors = [];
   navPos = 0;
+  navMove = null;
   navOffsets = null;
   const msgs = [...$("sessionDetail").querySelectorAll(".msg")];
   const isUser = (m: Element): boolean =>
@@ -1013,17 +1070,34 @@ function moveNav(dir: 1 | -1): void {
   navPos = Math.min(navAnchors.length - 1, Math.max(0, navPos + dir));
   const container = $("sessionDetail");
   const el = navAnchors[navPos];
-  const top =
+  const offset =
     el.getBoundingClientRect().top -
     container.getBoundingClientRect().top +
-    container.scrollTop -
-    12;
+    container.scrollTop;
+  const top = navLanding(offset, maxScrollTop(container));
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   container.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+  navMove = isAtLanding(container.scrollTop, top)
+    ? null
+    : { top, until: performance.now() + NAV_MOVE_MAX_MS };
   updateNav();
 }
 $("navUp").addEventListener("click", () => moveNav(-1));
 $("navDown").addEventListener("click", () => moveNav(1));
+
+function maxScrollTop(container: HTMLElement): number {
+  return container.scrollHeight - container.clientHeight;
+}
+// 移動中に利用者が自分でスクロールし始めたら、その位置に従う
+for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+  $("sessionDetail").addEventListener(
+    type,
+    () => {
+      navMove = null;
+    },
+    { passive: true },
+  );
+}
 
 // 手動スクロールにカウンターを追従させる（スクロールスパイ）。
 // moveNav の着地点（上端 -12px）より少し余裕を持たせ、上端付近の往復でちらつかないよう 80px とする
@@ -1032,7 +1106,16 @@ let navSyncQueued = false;
 function syncNavFromScroll(): void {
   if (navAnchors.length === 0) return;
   const container = $("sessionDetail");
+  if (navMove) {
+    const arrived = isAtLanding(container.scrollTop, navMove.top);
+    if (!arrived && performance.now() < navMove.until) return;
+    navMove = null;
+  }
   const offsets = ensureNavOffsets(container);
+  // 今の番号の着地点にいる間は動かさない。末尾の短い発言は上端まで届かず、
+  // 位置だけで判定すると手前の番号に戻る
+  const landing = navLanding(offsets[navPos], maxScrollTop(container));
+  if (isAtLanding(container.scrollTop, landing)) return;
   const idx = resolveNavIndex(offsets, container.scrollTop + NAV_SYNC_OFFSET);
   if (idx !== navPos) {
     navPos = idx;

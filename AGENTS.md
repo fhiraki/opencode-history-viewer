@@ -83,10 +83,12 @@
 - 生 HTML の無効化は marked の `html` と `text` の両レンダラーで行う。`<code>` 等の後ろにある閉じていないタグは `html` ではなく `escaped: true` の `text` として無加工で届くため、`text` 側の esc を外さない
 - タブのスライド式インジケーターは JS で位置計算（`moveTabIndicator`）＋ CSS transition。`resize` と `document.fonts.ready` でも再計算する
 - 検索語の `<mark>` 化はエスケープ後の HTML に対して行うため、`termMarker` で実体参照（`&lt;` 等）を読み飛ばす（`lt` の検索で `<` が `&lt;` と表示されるのを防ぐ）。別の置換を足さない
-- `state.project` の変更は `setProject` 経由で行う（一覧と検索の両方のページ位置を戻す）
+- `state.project` の変更は `setProject` 経由で行う（一覧と検索の両方のページ位置を戻し、選択欄と Search・Timeline の `.project-scope`〔絞り込み中の表示兼解除ボタン〕を揃える）
 - ページ送りボタンは対象ページがない場合 `disabled` にする（セッション一覧・検索結果とも）。`button:disabled` のスタイルは `style.css` に定義済み
 - ツール詳細・作業ログ等の `<details>` は閉状態で描画する（巨大セッションの描画コスト対策）。`open` を付けない
 - ツール入出力の highlight.js は描画時に一括実行しない。`.lazy-hl`＋`data-lang` のプレースホルダ（エスケープ済みテキスト）で描画し、`toggle` で `hydrateLazyHighlights` が開いた分だけハイライトする
 - ナビのアンカー位置は `navOffsets`（コンテナ内容座標）にキャッシュし、`details` 開閉・`resize`・`fonts.ready` で無効化する。スクロール毎に全アンカーの `getBoundingClientRect` を測らない
+- ナビのボタンで移動中（`navMove`）と、今の番号の着地点（`navLanding`）にいる間は、スクロール同期で `navPos` を変えない（末尾の短い発言は上端まで届かず、位置だけで判定すると番号が戻る）
 - Stats は同一ページ表示中 `statsCache` を使う（Sessions の Reload で破棄）。タブ切替のたびに再取得しない
+- 検索結果は条件（`searchParams`）が同じなら DOM を残し、Search タブへ戻っても再検索しない（`searchShown`。Reload と検索の失敗で破棄）。結果はページ全体のスクロールで読むため、位置は `searchScrollY` で戻す
 - セッション一覧の更新は `renderSessionList`（innerHTML 全生成）と `updateSessionMeta` / `syncSelection`（件数・ページ情報・選択 class のみ）に分離。選択変更のたびに全再構築しない（スクロール位置と DOM 構築コスト）。表示条件が変わったときだけ `resetListScroll` で先頭に戻す（非表示タブでは scrollTop が効かないため `switchTab` からも呼ぶ）。詳細ペインへの `focus` は検索ジャンプ時のみ（一覧クリックで奪うと Shift+Tab が一覧末尾へ飛ぶ）
