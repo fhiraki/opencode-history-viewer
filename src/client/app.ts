@@ -709,9 +709,15 @@ $("nextPage").addEventListener("click", () => {
   if (state.offset + state.limit < state.total) state.offset += state.limit;
   loadSessions();
 });
-$("projectFilter").addEventListener("change", () => {
-  state.project = $select("projectFilter").value;
+// プロジェクトは一覧と検索で共有する。検索のページ位置も戻さないと、
+// 件数が減ったときに存在しないページを要求して「No results found.」になる
+function setProject(project: string): void {
+  state.project = project;
   state.offset = 0;
+  state.searchOffset = 0;
+}
+$("projectFilter").addEventListener("change", () => {
+  setProject($select("projectFilter").value);
   loadSessions();
 });
 $("sortSelect").addEventListener("change", () => {
@@ -738,7 +744,7 @@ $("reloadBtn").addEventListener("click", async () => {
     // loadProjects が option を作り直すため、選択中のプロジェクトを復元する
     const sel = $select("projectFilter");
     sel.value = state.project;
-    if (sel.value !== state.project) state.project = "";
+    if (sel.value !== state.project) setProject("");
     state.offset = 0;
     await loadSessions();
   } catch (e) {
@@ -844,6 +850,9 @@ async function loadSearch() {
 }
 $("searchBtn").addEventListener("click", runSearch);
 $("searchInput").addEventListener("keydown", (e) => {
+  // 日本語入力の変換確定の Enter では検索しない。Safari は確定の keydown を
+  // compositionend の後に isComposing=false で送るため、keyCode 229 でも判定する
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter") runSearch();
 });
 $("searchPrev").addEventListener("click", () => {

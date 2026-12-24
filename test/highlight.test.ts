@@ -139,6 +139,29 @@ describe("markPlainTextHtml", () => {
     assert.equal(out.includes("<<"), false);
     assert.equal((out.match(/<mark>/g) ?? []).length, 2);
   });
+  it("does not break entities when a term matches their names", () => {
+    // 実体参照の内側に <mark> が入ると、"<" が "&lt;" という文字列で表示される
+    const text = `if (a < b && c > "d") lt amp`;
+    assert.equal(
+      markPlainTextHtml(text, ["lt", "amp", "quot", "gt"]),
+      "if (a &lt; b &amp;&amp; c &gt; &quot;d&quot;) <mark>lt</mark> <mark>amp</mark>",
+    );
+    assert.equal(markPlainTextHtml("a < b", ["t", ";", "&"]), "a &lt; b");
+    // 記号そのものの検索と、記号を含む語は今までどおり強調する
+    assert.equal(
+      markPlainTextHtml("a < b && c", ["<", "&&"]),
+      "a <mark>&lt;</mark> b <mark>&amp;&amp;</mark> c",
+    );
+    assert.equal(
+      markPlainTextHtml("x Map<string> y", ["map<str"]),
+      "x <mark>Map&lt;str</mark>ing&gt; y",
+    );
+    // 本文が実体参照の表記そのものでも、見た目の文字列のまま強調する
+    assert.equal(
+      markPlainTextHtml("write &lt; here", ["lt"]),
+      "write &amp;<mark>lt</mark>; here",
+    );
+  });
   it("returns escaped text unchanged without terms", () => {
     assert.equal(markPlainTextHtml("<b>x</b>", []), "&lt;b&gt;x&lt;/b&gt;");
   });
@@ -163,6 +186,19 @@ describe("renderProse", () => {
     assert.equal(bullets.includes("hljs-deletion"), false);
     const diff = renderProse("```diff\n-old\n+new\n```", []);
     assert.match(diff, /hljs-(?:addition|deletion)/);
+  });
+  it("keeps entities intact when marking prose and code", () => {
+    const out = renderProse("it's a < b\n\n```js\nif (a < 'x') lt();\n```", [
+      "lt",
+      "39",
+      "27",
+      "x27",
+    ]);
+    // marked は ' を &#39;、highlight.js は &#x27; にする。どちらも壊さない
+    assert.match(out, /it&#39;s a &lt; b/);
+    assert.match(out, /&#x27;x&#x27;/);
+    assert.doesNotMatch(out, /&[#\w]*<mark>/);
+    assert.match(out, /<mark>lt<\/mark>/);
   });
   it("marks search terms in prose", () => {
     const out = renderProse("hello world", ["world"]);

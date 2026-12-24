@@ -198,21 +198,31 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// プレーンテキスト（エスケープ前）の検索語を <mark> 化する。
+// エスケープ済みテキスト（タグを含まない）の検索語を <mark> 化する関数を作る。
 // 語ごとに逐次 replace すると、挿入した <mark> タグ自身に後続語（"mark" 等）が
 // マッチして壊れるため、全語を1本の正規表現にまとめて1パスで置換する。
-export function markPlainTextHtml(text: string, terms: string[]): string {
+// 語に一致しない実体参照は丸ごと読み飛ばす（"lt" が &lt; の内側に当たると
+// 実体参照が壊れ、画面に "&lt;" と出る）。"<" の検索は語側の &lt; に一致する
+function termMarker(terms: string[]): (escaped: string) => string {
   const clean = normalizeTerms(terms);
-  const out = esc(text);
-  if (!clean.length) return out;
+  if (!clean.length) return (escaped) => escaped;
   const pattern = new RegExp(
-    `(${clean.map((t) => escapeRegExp(esc(t))).join("|")})`,
+    `(${clean.map((t) => escapeRegExp(esc(t))).join("|")})|&#?\\w+;`,
     "gi",
   );
-  return out.replace(pattern, "<mark>$1</mark>");
+  return (escaped) =>
+    escaped.replace(pattern, (match, term?: string) =>
+      term === undefined ? match : `<mark>${match}</mark>`,
+    );
+}
+
+// プレーンテキスト（エスケープ前）の検索語を <mark> 化する
+export function markPlainTextHtml(text: string, terms: string[]): string {
+  return termMarker(terms)(esc(text));
 }
 
 // 検索語の正規化（空白分割・空除去・重複除去・長大語切り詰め・最大8語）。
+// 長大な語を切り詰めるのは、強調用の正規表現が大きくなり過ぎるのを防ぐため。
 // スニペット強調・本文マーク・API クエリで共通利用する。
 export function normalizeTerms(input: string | string[]): string[] {
   const raw = Array.isArray(input)
@@ -226,18 +236,10 @@ export function normalizeTerms(input: string | string[]): string[] {
 
 // ハイライト済み HTML のタグ部分を避けて検索語だけ <mark> 化する
 export function markTermsHtml(html: string, terms: string[]): string {
-  // 長大な検索語は正規表現の爆発を招くため切り詰める
-  const clean = normalizeTerms(terms);
-  if (!clean.length) return html;
-  const pattern = new RegExp(
-    `(${clean.map((t) => escapeRegExp(esc(t))).join("|")})`,
-    "gi",
-  );
+  const mark = termMarker(terms);
   return html
     .split(/(<[^>]*>)/g)
-    .map((chunk, i) =>
-      i % 2 === 1 ? chunk : chunk.replace(pattern, "<mark>$1</mark>"),
-    )
+    .map((chunk, i) => (i % 2 === 1 ? chunk : mark(chunk)))
     .join("");
 }
 
