@@ -67,6 +67,29 @@ export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
+/** 文字列が JSON の中に現れるときの表記（前後の引用符は除く） */
+function jsonEscape(s: string): string {
+  return JSON.stringify(s).slice(1, -1);
+}
+
+/** json_extract を含む式 expr を包む関数。column は expr が読む JSON カラム */
+type JsonGuard = (column: string, expr: string) => string;
+
+/** json_extract は不正な JSON の行が1行でもあると throw し、クエリ全体が失敗する。
+ * まず検証なしで実行し、失敗したときだけ壊れた行を NULL（条件不成立・値なし）にして
+ * 除く形で再実行する。json_valid は json_extract と解析結果を共有せず、常に付けると
+ * ヒットの多い検索が約2倍遅くなるため（合成 DB で 87ms → 158ms）、正常時には使わない。
+ * WHERE の AND は評価順が保証されないため、CASE で json_valid を必ず先に評価する */
+function withJsonGuard<T>(run: (guard: JsonGuard) => T): T {
+  try {
+    return run((_column, expr) => expr);
+  } catch {
+    return run(
+      (column, expr) => `CASE WHEN json_valid(${column}) THEN ${expr} END`,
+    );
+  }
+}
+
 function parseJsonSafe<T>(s: unknown, fallback: T): T {
   try {
     const v: unknown = JSON.parse(typeof s === "string" ? s : "");
@@ -211,16 +234,26 @@ export function listSessions(
   // json_extract で text/role だけ抜き出してから substr する。
   // また text パートは {"type":"text" で始まるため prefix 判定を先に置き、
   // 巨大な tool 出力まで json_extract でパースするのを避ける（実測 2.3 倍）。
-  // prefix が崩れた非正規形はプレビューが空になるだけで一覧表示は壊さない
+  // prefix が崩れた非正規形はプレビューが空になるだけで一覧表示は壊さない。
+  // 壊れた JSON の行は withJsonGuard で除き、他のセッションのプレビューを巻き込まない
   if (sessions.length) {
     const ids = sessions.map((s) => String(s.id));
     const placeholders = ids.map(() => "?").join(",");
-    const firstTextByRole = (userOnly: boolean): Map<string, string> => {
+    const firstTextByRole = (
+      userOnly: boolean,
+      guard: JsonGuard,
+    ): Map<string, string> => {
       // フォールバック側は role 判定が要らないため message 結合自体を省く
       const join = userOnly ? "JOIN message m ON m.id = p.message_id" : "";
       const roleCond = userOnly
-        ? "AND json_extract(m.data, '$.role') = 'user'"
+        ? `AND ${guard("m.data", "json_extract(m.data, '$.role') = 'user'")}`
         : "";
+      const hasText = guard(
+        "p.data",
+        `(json_extract(p.data, '$.type') = 'text'
+                 AND typeof(json_extract(p.data, '$.text')) = 'text'
+                 AND json_extract(p.data, '$.text') <> '')`,
+      );
       const rows = db
         .prepare(
           `SELECT session_id, text FROM (
@@ -232,9 +265,7 @@ export function listSessions(
              FROM part p ${join}
              WHERE p.session_id IN (${placeholders})
                AND substr(p.data,1,14) = '{"type":"text"'
-               AND json_extract(p.data, '$.type') = 'text'
-               AND typeof(json_extract(p.data, '$.text')) = 'text'
-               AND json_extract(p.data, '$.text') <> ''
+               AND ${hasText}
                ${roleCond}
            ) WHERE rn = 1`,
         )
@@ -250,8 +281,8 @@ export function listSessions(
     let userMap = new Map<string, string>();
     let fallbackMap = new Map<string, string>();
     try {
-      userMap = firstTextByRole(true);
-      fallbackMap = firstTextByRole(false);
+      userMap = withJsonGuard((guard) => firstTextByRole(true, guard));
+      fallbackMap = withJsonGuard((guard) => firstTextByRole(false, guard));
     } catch {
       // プレビュー失敗は一覧自体を壊さない（空文字のまま）
     }
@@ -488,6 +519,9 @@ export function searchParts(
   // 安価な prefilter（p.data LIKE）で候補を絞ってから表示対象フィールドだけを照合する。
   // tool は表示される state（input/output/metadata 等）全体、patch は files が対象。
   // fieldCond は ? を4個取り、termConds は prefilter を含め1語あたり5パラメータになる。
+  // $.text / $.title は json_extract が復号済みの文字列を返すため素の語で照合するが、
+  // $.state / $.files は JSON テキストのまま返り " や \ がエスケープされているため、
+  // prefilter と同じ JSON 表記の語で照合する（素の語だと `"foo"` や `C:\dir` が外れる）。
   const fieldCond = `(
       (json_extract(p.data, '$.type') IN ('text','reasoning') AND json_extract(p.data, '$.text') LIKE ? ESCAPE '\\')
       OR (json_extract(p.data, '$.type') = 'tool' AND (
@@ -496,31 +530,37 @@ export function searchParts(
       ))
       OR (json_extract(p.data, '$.type') = 'patch' AND json_extract(p.data, '$.files') LIKE ? ESCAPE '\\')
     )`;
-  const termConds = terms
-    .map(() => `(p.data LIKE ? ESCAPE '\\' AND ${fieldCond})`)
-    .join(" AND ");
+  const termConds = (guard: JsonGuard): string =>
+    terms
+      .map(
+        () => `(p.data LIKE ? ESCAPE '\\' AND ${guard("p.data", fieldCond)})`,
+      )
+      .join(" AND ");
   const params: (string | number)[] = terms.flatMap((t) => {
     const pattern = `%${escapeLike(t)}%`;
     // 生 JSON では " や \ がエスケープされているため prefilter 側も JSON 表記に合わせる
-    const prefilter = `%${escapeLike(JSON.stringify(t).slice(1, -1))}%`;
-    return [prefilter, pattern, pattern, pattern, pattern];
+    const jsonPattern = `%${escapeLike(jsonEscape(t))}%`;
+    // 並び: prefilter, $.text, $.title, $.state, $.files
+    return [jsonPattern, pattern, pattern, jsonPattern, jsonPattern];
   });
   const projCond = project ? `AND s.project_id = ?` : "";
   if (project) params.push(project);
 
   // 総件数は通常この取得クエリ側で同時に取る。ここは offset 超過で 0 件のときのみ使う
-  const countSql = `SELECT COUNT(*) AS c FROM part p JOIN session s ON s.id = p.session_id
-    WHERE ${termConds} ${projCond}`;
+  const countSql = (
+    guard: JsonGuard,
+  ) => `SELECT COUNT(*) AS c FROM part p JOIN session s ON s.id = p.session_id
+    WHERE ${termConds(guard)} ${projCond}`;
 
   // 先に該当 part の id だけを並べ替えて 50 件に絞り、JSON 抜き出しはその 50 件にだけ行う
   // （全ヒット行に対して json_extract/substr すると巨大 JSON で数秒かかる）。
   // 総件数は COUNT(*) OVER () で同一スキャンから取る（従来は COUNT 用に同じ全走査を
   // もう一度実行しており、検索 1 回で 2 回スキャンしていた）。
   // COUNT(*) OVER () は LIMIT 適用前に全ヒット行へ計算される
-  const sql = `WITH picked AS MATERIALIZED (
+  const sql = (guard: JsonGuard) => `WITH picked AS MATERIALIZED (
     SELECT p.id AS pid, p.time_created AS ptc, COUNT(*) OVER () AS total
     FROM part p JOIN session s ON s.id = p.session_id
-    WHERE ${termConds} ${projCond}
+    WHERE ${termConds(guard)} ${projCond}
     ORDER BY p.time_created DESC, p.id DESC LIMIT ? OFFSET ?
   )
   SELECT p.session_id, p.message_id, p.id AS part_id, p.time_created,
@@ -528,7 +568,7 @@ export function searchParts(
       json_extract(p.data, '$.type') AS ptype,
       json_extract(p.data, '$.tool') AS ptool,
       substr(COALESCE(NULLIF(json_extract(p.data, '$.title'), ''), json_extract(p.data, '$.state.title')), 1, 1000) AS ptitle,
-      json_extract(m.data, '$.role') AS mrole,
+      ${guard("m.data", "json_extract(m.data, '$.role')")} AS mrole,
       substr(json_extract(p.data, '$.text'), 1, 8000) AS t_text,
       substr(json_extract(p.data, '$.state.input'), 1, 4000) AS t_input,
       substr(json_extract(p.data, '$.state.output'), 1, 8000) AS t_output,
@@ -540,15 +580,22 @@ export function searchParts(
     JOIN session s ON s.id = p.session_id
     LEFT JOIN message m ON m.id = p.message_id
     ORDER BY picked.ptc DESC, picked.pid DESC`;
-  const rows = db.prepare(sql).all(...params, Number(limit), Number(offset));
+  const rows = withJsonGuard((guard) =>
+    db.prepare(sql(guard)).all(...params, Number(limit), Number(offset)),
+  );
 
   let total = rows.length ? Number(rows[0]?.total ?? 0) : 0;
   // ヒットが 0 件でも offset が 1 ページ目でなければ総件数が 0 とは限らない
   if (rows.length === 0 && offset > 0) {
-    total = (db.prepare(countSql).get(...params)?.c as number) ?? 0;
+    total = withJsonGuard(
+      (guard) => (db.prepare(countSql(guard)).get(...params)?.c as number) ?? 0,
+    );
   }
 
-  const lowerTerms = terms.map((t) => t.toLowerCase());
+  // tool 入力と files の断片は JSON 表記のままなので、エスケープ済みの語でも位置を探す
+  const lowerTerms = [...new Set(terms.flatMap((t) => [t, jsonEscape(t)]))].map(
+    (t) => t.toLowerCase(),
+  );
   const hits = rows.map((r) => {
     // substr(p.data,1,N) を JSON.parse すると切断で壊れるため、
     // SQL 側で json_extract＋substr 済みの断片からスニペット源を組み立てる
@@ -769,12 +816,15 @@ export function getStats(db: DatabaseSync): {
     for (let i = 0; i < fallbackIds.length; i += CHUNK) {
       const chunk = fallbackIds.slice(i, i + CHUNK);
       const holes = chunk.map(() => "?").join(",");
-      const rows = db
-        .prepare(
-          `SELECT json_extract(data,'$.tool') AS tool, COUNT(*) AS c FROM part
-           WHERE id IN (${holes}) GROUP BY 1`,
-        )
-        .all(...chunk);
+      const rows = withJsonGuard((guard) =>
+        db
+          .prepare(
+            `SELECT ${guard("data", "json_extract(data,'$.tool')")} AS tool,
+               COUNT(*) AS c FROM part
+             WHERE id IN (${holes}) GROUP BY 1`,
+          )
+          .all(...chunk),
+      );
       for (const r of rows) addTool(r.tool, r.c);
     }
   }
@@ -787,12 +837,13 @@ export function getStats(db: DatabaseSync): {
   // message.data は role が先頭付近（実測 最長 46 バイト目）にあるため、先頭 512 バイトの
   // LIKE で assistant を絞ってから json_extract する。全行（user の巨大データを含む
   // 569MB）へ json_extract する従来形は 0.5〜0.8 秒かかっていた
-  const perModel = db
-    .prepare(
-      `WITH assistant_msgs AS MATERIALIZED (
+  const perModel = withJsonGuard((guard) =>
+    db
+      .prepare(
+        `WITH assistant_msgs AS MATERIALIZED (
          SELECT session_id, data FROM message
          WHERE substr(data,1,512) LIKE '%"role":"assistant"%'
-           AND json_extract(data,'$.role')='assistant'
+           AND ${guard("data", "json_extract(data,'$.role')='assistant'")}
        )
        SELECT json_extract(data,'$.providerID') AS provider,
          json_extract(data,'$.modelID') AS id,
@@ -804,8 +855,9 @@ export function getStats(db: DatabaseSync): {
          COALESCE(SUM(json_extract(data,'$.tokens.reasoning')),0) AS tr,
          COALESCE(SUM(json_extract(data,'$.time.completed') - json_extract(data,'$.time.created')),0) AS activeMs
        FROM assistant_msgs GROUP BY 1, 2 ORDER BY messages DESC, provider, id`,
-    )
-    .all();
+      )
+      .all(),
+  );
   const range = db
     .prepare(
       `SELECT MIN(time_created) AS minT, MAX(time_updated) AS maxT FROM session`,

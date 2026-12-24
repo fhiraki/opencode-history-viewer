@@ -229,6 +229,27 @@ describe("renderProse markdown", () => {
     assert.equal(out.includes("<script>"), false);
     assert.match(out, /&lt;script&gt;/);
   });
+  it("escapes unclosed tags that follow a raw code-like tag", () => {
+    // marked は <code> 等の後ろを escaped 済みテキストとして素通しする。閉じていない
+    // タグは後続の </p> の ">" で完成し、本物の要素として挿入されてしまっていた
+    for (const tag of ["code", "pre", "kbd", "script"]) {
+      for (const evil of [
+        "<img src=x onerror=alert(1) ",
+        "<a href=//evil.example style=position:fixed;inset:0 x ",
+      ]) {
+        const out = renderProse(`foo <${tag}>${evil}`, []);
+        assert.doesNotMatch(out, /<(?:img|a|code|pre|kbd|script)\b/, out);
+        assert.match(out, /&lt;(?:img|a) /);
+      }
+    }
+  });
+  it("keeps entities readable inside raw code-like tags", () => {
+    const out = renderProse("x <kbd>a &lt; b & c</kbd> y", []);
+    assert.equal(
+      out.trim(),
+      "<p>x &lt;kbd&gt;a &lt; b &amp; c&lt;/kbd&gt; y</p>",
+    );
+  });
   it("keeps markdown markers inside code spans literal", () => {
     const out = renderProse("`**not bold**`", []);
     assert.match(out, /<code class="ic">\*\*not bold\*\*<\/code>/);

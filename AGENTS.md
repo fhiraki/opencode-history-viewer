@@ -43,7 +43,8 @@
 - 一覧の per-session 取得に全体 `ORDER BY`＋`LIMIT` を使わない（先頭セッションに枠を奪われる＋低速）。`session_id` 索引の効く window 関数で2発（user 先頭＋全体先頭）にバッチ化する。N+1 分割は 50件で約800ms のため避ける
 - `session.model` も JSON 文字列（`{"id","providerID","variant"}`。旧形式はプレーン文字列）。表示は `parseModel` 経由にし、生 JSON を出さない
 - モデル別のコスト集計は message 単位で行う（`session.model` は最終選択モデルのため、マルチモデルセッションの按分に使うと誤集計になる）
-- LIKE 検索は `escapeLike`（`%_\\`）＋ `ESCAPE '\\'` 必須。生 JSON への LIKE は `type` 等のキー名に当たるため、prefilter の後に表示対象フィールド（`$.text` / tool の `$.title`・`$.state` / `$.files`）だけを照合する（prefilter は JSON エスケープ済み表記に合わせる）
+- LIKE 検索は `escapeLike`（`%_\\`）＋ `ESCAPE '\\'` 必須。生 JSON への LIKE は `type` 等のキー名に当たるため、prefilter の後に表示対象フィールド（`$.text` / tool の `$.title`・`$.state` / `$.files`）だけを照合する。`$.text`・`$.title` は復号済み文字列なので素の語、prefilter と `$.state`・`$.files` は JSON テキストなので `jsonEscape` 済みの語で照合する（素の語だと `"foo"` や `C:\dir` が 0 件になる）
+- 複数行を対象に `json_extract` するクエリは `withJsonGuard` で実行する。不正な JSON が1行あるだけで検索・Stats が 500、一覧プレビューが全滅するため、失敗時だけ `CASE WHEN json_valid(...)` で壊れた行を除いて再実行する。`json_valid` を常時付けない（解析が2回になり、ヒットの多い検索が約2倍遅くなる）。`AND json_valid(...)` は評価順が保証されないので使わない
 - 一覧・検索の `ORDER BY` には同値対策で `id DESC` を第2キーに付ける（`time_updated`・`time_created` は重複し得る）
 - 巨大 JSON を全行に `json_extract` しない。`part.data` は `{"type":...}` が先頭固定なので `substr(data,1,N)` の prefix 判定（prefix の substr は行全体を実体化しない）で絞り、文字列処理で取り出す。キー順が異なる非正規形だけ `json_extract` にフォールバックする（`getStats` の toolUsage）
 - `message.data` の role は先頭付近（実測 最長 46B）。`substr(data,1,512) LIKE '%"role":"assistant"%'` で絞ってから `MATERIALIZED` CTE 内で `json_extract` 集計する（perModel は 0.5〜0.8 秒 → 0.2 秒）
@@ -78,6 +79,7 @@
 - タイムラインの日別絞り込み中（`state.timelineDay`）は一覧要求を `sort=created` にし、行の日付表示も `time_created` を使う（フィルタ基準と並び・表示を揃えないと「9/20 の一覧の先頭が別日の日付」に見える）
 - セッション詳細の構造は `.turn`（1往復）＞ `.msg` ＞ 回答カード（`.part.answer`）＋作業ログ（`details.worklog`）。回答なし assistant は `<details class="msg work-only">`（msg-head 一体型 summary）。`.msg` はやり取りナビ（`buildNav`＋`resolveNavIndex`）のアンカーなので剥がさない。構造変更時はスクロール同期（`toggle`・`resize` での再同期）を確認する
 - シンタックスハイライトは highlight.js（必要言語のみ `highlight.ts` で登録＋esbuild バンドル）。Markdown 描画は marked（GFM）＋自前の安全化（生 HTML 無効化・URL スキーム制限＋相対 URL のリンク化拒否・コード描画は `highlightTokens`）。外部 CDN は CSP（`default-src 'self'`）で遮断されるため使えない
+- 生 HTML の無効化は marked の `html` と `text` の両レンダラーで行う。`<code>` 等の後ろにある閉じていないタグは `html` ではなく `escaped: true` の `text` として無加工で届くため、`text` 側の esc を外さない
 - タブのスライド式インジケーターは JS で位置計算（`moveTabIndicator`）＋ CSS transition。`resize` と `document.fonts.ready` でも再計算する
 - ページ送りボタンは対象ページがない場合 `disabled` にする（セッション一覧・検索結果とも）。`button:disabled` のスタイルは `style.css` に定義済み
 - ツール詳細・作業ログ等の `<details>` は閉状態で描画する（巨大セッションの描画コスト対策）。`open` を付けない

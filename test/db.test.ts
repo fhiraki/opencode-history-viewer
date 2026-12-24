@@ -30,6 +30,26 @@ const dayOf = (days: TimelineDay[], date: string): TimelineDay => {
   return found;
 };
 
+/** part を1行足す。文字列はそのまま data に入れる（壊れた JSON の再現用） */
+const insertPart = (
+  db: DatabaseSync,
+  id: string,
+  data: unknown,
+  messageId = "m4",
+): void => {
+  db.prepare(
+    `INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    messageId,
+    "s3",
+    1,
+    1,
+    typeof data === "string" ? data : JSON.stringify(data),
+  );
+};
+
 describe("escapeLike", () => {
   it("escapes %, _ and backslash for LIKE ... ESCAPE", () => {
     assert.equal(escapeLike("a%b_c\\d"), "a\\%b\\_c\\\\d");
@@ -430,6 +450,106 @@ describe("searchParts snippet", () => {
       assert.deepEqual(other.hits, []);
       const same = searchParts(db, { q: "tiebreak", project: "p1" });
       assert.equal(same.total, 2);
+    } finally {
+      db.close();
+    }
+  });
+  it("finds quotes and backslashes inside tool state and patch files", () => {
+    const db = fixture();
+    try {
+      // $.state / $.files は JSON テキストで返るため、中の " と \\ はエスケープ済み。
+      // 素の語で照合すると、実在しても 0 件になっていた
+      const long = "p".repeat(1000);
+      insertPart(db, "qTool", {
+        type: "tool",
+        tool: "bash",
+        state: {
+          input: { command: `${long} grep "inneedle" src` },
+          output: 'found "outneedle"\nC:\\Users\\zed',
+        },
+      });
+      insertPart(db, "qPatch", { type: "patch", files: ["C:\\proj\\zz.ts"] });
+      const found = (q: string) =>
+        searchParts(db, { q }).hits.map((h) => h.part_id);
+      assert.deepEqual(found('"outneedle"'), ["qTool"]);
+      assert.deepEqual(found('"inneedle"'), ["qTool"]);
+      assert.deepEqual(found("C:\\Users\\zed"), ["qTool"]);
+      assert.deepEqual(found("proj\\zz"), ["qPatch"]);
+      // 引用符・バックスラッシュは読み飛ばさず、語の一部として照合する
+      assert.deepEqual(found('"needle"'), []);
+      assert.deepEqual(found("C:\\\\Users"), []);
+      // 入力側だけのヒットでも、スニペットは先頭ではなくヒット位置を中心に取る
+      const [hit] = searchParts(db, { q: '"inneedle"' }).hits;
+      assert.ok(String(hit?.snippet).startsWith("…"));
+      assert.match(String(hit?.snippet), /inneedle/);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("malformed JSON rows", () => {
+  // 途中で切れた行。json_extract は throw するため、1行でもクエリ全体が失敗していた
+  const breakRows = (db: ReturnType<typeof fixture>): void => {
+    insertPart(db, "badText", '{"type":"text","text":"alpha broken');
+    insertPart(db, "badTool", '{"type":"tool","callID":"c');
+    db.prepare(
+      `INSERT INTO message (id, session_id, time_created, time_updated, data)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run("badMsg", "s3", 1, 1, '{"role":"assistant","modelID":"m');
+  };
+  it("does not fail the search and skips only the broken part", () => {
+    const db = fixture();
+    try {
+      breakRows(db);
+      const { total, hits } = searchParts(db, { q: "alpha" });
+      assert.equal(total, 1);
+      assert.deepEqual(
+        hits.map((h) => h.part_id),
+        ["p1"],
+      );
+      // offset 超過時の数え直しも同じ条件を通る
+      assert.equal(searchParts(db, { q: "alpha", offset: 50 }).total, 1);
+    } finally {
+      db.close();
+    }
+  });
+  it("keeps a healthy hit whose message is broken", () => {
+    const db = fixture();
+    try {
+      breakRows(db);
+      insertPart(db, "orphan", { type: "text", text: "lonelyword" }, "badMsg");
+      const { total, hits } = searchParts(db, { q: "lonelyword" });
+      assert.equal(total, 1);
+      assert.equal(hits[0]?.role, "unknown");
+    } finally {
+      db.close();
+    }
+  });
+  it("keeps the previews of the other sessions", () => {
+    const db = fixture();
+    try {
+      breakRows(db);
+      const { sessions } = listSessions(db, {});
+      const byId = new Map(sessions.map((s) => [String(s.id), s.preview]));
+      assert.equal(byId.get("s1"), "user question alpha");
+      assert.equal(byId.get("s2"), "only answer");
+      assert.equal(byId.get("s3"), "progress 100% done");
+    } finally {
+      db.close();
+    }
+  });
+  it("still returns stats without the broken message", () => {
+    const db = fixture();
+    try {
+      const before = getStats(db);
+      breakRows(db);
+      const after = getStats(db);
+      assert.deepEqual(after.perModel, before.perModel);
+      // 名前を読めない tool 行は、tool キーが無い行と同じ (unknown) に寄せる
+      const tools = new Map(after.toolUsage.map((t) => [t.tool, t.c]));
+      assert.equal(tools.get("(unknown)"), 1);
+      assert.equal(tools.get("read"), 1);
     } finally {
       db.close();
     }

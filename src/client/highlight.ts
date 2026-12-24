@@ -262,6 +262,14 @@ marked.use({
     html({ text }) {
       return esc(text);
     },
+    // marked は <code> / <pre> / <kbd> / <script> の開始タグ以降のテキストを「生 HTML の
+    // 内側」とみなし、escaped: true を付けて無加工で出力する。">" で閉じていないタグは
+    // html トークンにならずこの経路に入るため、ここで esc しないと要素として挿入される
+    text(token) {
+      if ("escaped" in token && token.escaped)
+        return escKeepEntities(token.text);
+      return false; // それ以外は marked の既定（子トークンの描画・エスケープ）に任せる
+    },
     link({ href, tokens }) {
       const safe = mdSanitizeUrl(href);
       const label = this.parser.parseInline(tokens ?? []);
@@ -278,6 +286,15 @@ marked.use({
     },
   },
 });
+
+/** 既存の実体参照（&lt; 等）は残して esc する（marked の既定エスケープと同じ扱い）。
+ * 実体参照はテキストにしかならず要素を作れないため、残しても安全 */
+function escKeepEntities(text: string): string {
+  return text
+    .split(/(&(?:#\d{1,7}|#x[\da-f]{1,6}|\w+);)/gi)
+    .map((chunk, i) => (i % 2 === 1 ? chunk : esc(chunk)))
+    .join("");
+}
 
 /** URL をリンク化してよいか判定する（生文字列を受け取り、埋め込み時に esc する） */
 function mdSanitizeUrl(url: string): string | null {
