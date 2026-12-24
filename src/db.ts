@@ -52,6 +52,10 @@ interface PartRaw {
     metadata?: { output?: unknown };
   } | null;
   files?: unknown;
+  mime?: unknown;
+  filename?: unknown;
+  url?: unknown;
+  source?: { path?: unknown } | null;
   hash?: unknown;
   auto?: unknown;
   reason?: unknown;
@@ -520,6 +524,20 @@ function normalizePart(row: Row, raw: PartRaw): Record<string, unknown> {
     // files は詳細側も検索側と同じ 2000 文字 cap（実測 最大 63,742 バイト）
     base.files = Array.isArray(raw.files) ? capFiles(raw.files) : [];
     base.hash = raw.hash || "";
+  } else if (raw.type === "file") {
+    // 添付。url は data URL で本体を base64 のまま持つことがあるため返さない。
+    // filename は省略されることがあり、そのときは元のパスか data 以外の url で代える
+    const url = typeof raw.url === "string" ? raw.url : "";
+    const name = [
+      raw.filename,
+      raw.source?.path,
+      /^data:/i.test(url) ? "" : url,
+    ].find((v) => typeof v === "string" && v);
+    base.filename = truncate(String(name ?? ""), 1000).text;
+    base.mime = truncate(
+      typeof raw.mime === "string" ? raw.mime : "",
+      200,
+    ).text;
   } else if (raw.type === "subtask") {
     // /review・/init 等のカスタムコマンド実行記録。prompt は指示文本文のため text と同じ caps。
     const t = truncate(typeof raw.prompt === "string" ? raw.prompt : "");

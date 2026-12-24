@@ -132,6 +132,9 @@ interface ApiPart {
   errorTruncated?: boolean;
   errorFullLength?: number;
   files?: string[];
+  // 添付（type: "file"）。中身は返らない
+  filename?: string;
+  mime?: string;
   agent?: string;
   command?: string;
   description?: string;
@@ -227,6 +230,7 @@ function switchTab(name: string): void {
     s.classList.toggle("active", s.id === `tab-${name}`);
   });
   moveTabIndicator();
+  if (name === "sessions") resetListScroll();
   if (name === "timeline") loadTimeline();
   if (name === "stats") loadStats();
   if (name === "search") loadSearch();
@@ -261,6 +265,18 @@ async function loadProjects() {
 let sessionSeq = 0;
 let detailSeq = 0;
 let searchSeq = 0;
+
+// 一覧の表示条件（ページ・絞り込み・並び順）が変わったら先頭から見せる。
+// 同じ条件での Reload では位置を保つ。Timeline からの日別絞り込みは一覧が非表示の
+// まま読み込まれ、その間は scrollTop を変えられないため、タブを開いた時に戻す
+let listQuery = "";
+let listScrollStale = false;
+function resetListScroll(): void {
+  if (!listScrollStale || state.tab !== "sessions") return;
+  $("sessionList").scrollTop = 0;
+  listScrollStale = false;
+}
+
 async function loadSessions() {
   const my = ++sessionSeq;
   const params = new URLSearchParams({
@@ -301,6 +317,11 @@ async function loadSessions() {
   state.total = data.total;
   if (data.home) state.home = data.home;
   renderSessionList();
+  if (params.toString() !== listQuery) {
+    listQuery = params.toString();
+    listScrollStale = true;
+  }
+  resetListScroll();
 }
 
 // 一覧の件数・ページ情報・ページボタン（データ更新時 = renderSessionList のみから呼ぶ）
@@ -608,13 +629,22 @@ function renderMessage(m: ApiMessage, terms: string[]): string {
 function renderMessageError(error: ApiMessage["error"]): string {
   if (!error) return "";
   const body = error.message
-    ? `<div class="part-body">${esc(error.message)}${error.truncated ? `<div class="muted">… (${Number(error.fullLength || 0).toLocaleString("en-US")} chars total, truncated)</div>` : ""}</div>`
+    ? `<div class="part-body">${esc(error.message)}${truncationNote(error)}</div>`
     : "";
   return `<div class="part msg-error"><div class="part-head error-head">Error${error.name ? `<span class="error-name">${esc(error.name)}</span>` : ""}</div>${body}</div>`;
 }
 
+// caps で切られた本文の末尾に付ける注記
+function truncationNote(p: {
+  truncated?: boolean;
+  fullLength?: number;
+}): string {
+  if (!p.truncated) return "";
+  return `<div class="muted">… (${Number(p.fullLength || 0).toLocaleString("en-US")} chars total, truncated)</div>`;
+}
+
 function renderAnswerPart(p: ApiPart, terms: string[]): string {
-  return `<div class="part answer" data-part-id="${esc(p.id)}"><div class="part-head answer-head">Answer</div><div class="part-body prose">${renderProse(p.text || "", terms)}${p.truncated ? `<div class="muted">… (${Number(p.fullLength || 0).toLocaleString("en-US")} chars total, truncated)</div>` : ""}</div></div>`;
+  return `<div class="part answer" data-part-id="${esc(p.id)}"><div class="part-head answer-head">Answer</div><div class="part-body prose">${renderProse(p.text || "", terms)}${truncationNote(p)}</div></div>`;
 }
 
 function renderPart(p: ApiPart, terms: string[], role = "unknown"): string {
@@ -625,7 +655,7 @@ function renderPart(p: ApiPart, terms: string[], role = "unknown"): string {
     }
     if (role === "assistant") return renderAnswerPart(p, terms);
     if (!(p.text || "").trim() && !p.truncated) return "";
-    return `<div class="part question" data-part-id="${esc(p.id)}"><div class="part-body prose">${renderProse(p.text || "", terms)}${p.truncated ? `<div class="muted">… (${Number(p.fullLength || 0).toLocaleString("en-US")} chars total, truncated)</div>` : ""}</div></div>`;
+    return `<div class="part question" data-part-id="${esc(p.id)}"><div class="part-body prose">${renderProse(p.text || "", terms)}${truncationNote(p)}</div></div>`;
   }
   return renderWorkPart(p, terms);
 }
@@ -633,7 +663,7 @@ function renderPart(p: ApiPart, terms: string[], role = "unknown"): string {
 function renderWorkPart(p: ApiPart, terms: string[]): string {
   if (p.type === "reasoning") {
     if (!(p.text || "").trim()) return "";
-    return `<details class="part work-item" data-part-id="${esc(p.id)}"><summary>Reasoning (click to expand)</summary><div class="part-body prose">${renderProse(p.text || "", terms)}</div></details>`;
+    return `<details class="part work-item" data-part-id="${esc(p.id)}"><summary>Reasoning (click to expand)</summary><div class="part-body prose">${renderProse(p.text || "", terms)}${truncationNote(p)}</div></details>`;
   }
   if (p.type === "tool") {
     const label =
@@ -674,6 +704,10 @@ function renderWorkPart(p: ApiPart, terms: string[]): string {
   }
   if (p.type === "patch") {
     return `<div class="part work-item" data-part-id="${esc(p.id)}"><div class="part-head">patch</div><div class="part-body">${esc((p.files || []).join("\n"))}</div></div>`;
+  }
+  if (p.type === "file") {
+    const mime = p.mime ? ` <span class="muted">(${esc(p.mime)})</span>` : "";
+    return `<div class="part work-item" data-part-id="${esc(p.id)}"><div class="part-body">📎 ${esc(p.filename || "(unnamed file)")}${mime}</div></div>`;
   }
   if (p.type === "compaction")
     return `<div class="part work-item" data-part-id="${esc(p.id)}"><div class="part-head">compaction</div></div>`;

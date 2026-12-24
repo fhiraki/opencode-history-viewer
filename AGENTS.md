@@ -51,6 +51,7 @@
 - 検索は `COUNT(*) OVER ()` を取得 CTE に同居させ、全走査を1回にする（従来は COUNT と取得で2回）。offset 超過で 0 件のときだけ数え直して total を保証する
 - 一覧プレビューは `substr(p.data,1,14) = '{"type":"text"'` を先頭に置き、tool 出力の JSON パースを避ける（実測 2.3 倍）
 - 巨大出力を返さない caps を維持する: 本文 8000・tool 入力 4000/出力 8000・**tool title 1000**・tool error と応答の error message 8000・検索は `json_extract` 抜き出し＋`substr`（text 8000・input 4000・error 8000・output/meta 8000・files 2000・title 1000）。1165発言セッションで約5MBになる
+- `file` パート（添付）は filename と mime だけを返す。`url` は data URL で本体を base64 のまま持つことがあるため返さない
 - `/api/sessions` の `from`/`to` は `s.time_created` で絞る（`getTimeline` の日別バケットと同一基準。`time_updated` にすると日クリックの件数がバーチャートとずれる）
 - ただし **caps は表示・転送量の制限であり、検索の一致判定には掛からない**（text・tool input/output・title 共通の方針）。ヒット語が caps 外にある場合はスニペットはフィールド先頭を返す。片側だけ caps を掛けると判定と表示が食い違うので、方針を変えるなら全フィールドを揃えること
 - `getSessionDetail` は `message.data` を JS で全文 `JSON.parse` しない。SELECT 内の `json_extract` で role/agent/modelID/tokens/cost/finish と error の name・message を抜き（`$.error` 丸ごとは取らない。APIError は `data.responseBody` に応答本文を持つ）、本文 `data` カラムは SELECT に含めない（巨大メッセージで 0.4 秒の同期停止 → 0.06 秒。実測）。`part.data` は引き続き `parseJsonSafe`（ルートが null・非オブジェクトなら fallback）。ただし `json_extract` は**不正な JSON で throw** するため、その場合だけ従来の `SELECT data` ＋ `parseJsonSafe` 経路に try/catch でフォールバックする（1行の破損で detail 全体が 500 にならないように）
@@ -88,4 +89,4 @@
 - ツール入出力の highlight.js は描画時に一括実行しない。`.lazy-hl`＋`data-lang` のプレースホルダ（エスケープ済みテキスト）で描画し、`toggle` で `hydrateLazyHighlights` が開いた分だけハイライトする
 - ナビのアンカー位置は `navOffsets`（コンテナ内容座標）にキャッシュし、`details` 開閉・`resize`・`fonts.ready` で無効化する。スクロール毎に全アンカーの `getBoundingClientRect` を測らない
 - Stats は同一ページ表示中 `statsCache` を使う（Sessions の Reload で破棄）。タブ切替のたびに再取得しない
-- セッション一覧の更新は `renderSessionList`（innerHTML 全生成）と `updateSessionMeta` / `syncSelection`（件数・ページ情報・選択 class のみ）に分離。選択変更のたびに全再構築しない（スクロール位置と DOM 構築コスト）。詳細ペインへの `focus` は検索ジャンプ時のみ（一覧クリックで奪うと Shift+Tab が一覧末尾へ飛ぶ）
+- セッション一覧の更新は `renderSessionList`（innerHTML 全生成）と `updateSessionMeta` / `syncSelection`（件数・ページ情報・選択 class のみ）に分離。選択変更のたびに全再構築しない（スクロール位置と DOM 構築コスト）。表示条件が変わったときだけ `resetListScroll` で先頭に戻す（非表示タブでは scrollTop が効かないため `switchTab` からも呼ぶ）。詳細ペインへの `focus` は検索ジャンプ時のみ（一覧クリックで奪うと Shift+Tab が一覧末尾へ飛ぶ）

@@ -1412,6 +1412,47 @@ describe("getSessionDetail part types", () => {
   });
 });
 
+describe("getSessionDetail file parts", () => {
+  it("returns the name and type of attachments without their contents", () => {
+    const db = fixture();
+    try {
+      const dataUrl = `data:image/png;base64,${"A".repeat(5000)}`;
+      const file = (id: string, extra: Record<string, unknown>): void =>
+        insertPart(db, id, { type: "file", mime: "image/png", ...extra });
+      file("fNamed", { filename: "shot.png", url: dataUrl });
+      // filename は省略されることがある
+      file("fSource", {
+        url: dataUrl,
+        source: { type: "file", path: "src/a.ts" },
+      });
+      file("fUrl", { url: "file:///work/b.ts" });
+      file("fNone", { url: dataUrl, source: null });
+      file("fLong", { filename: "n".repeat(3000), url: dataUrl });
+      const detail = getSessionDetail(db, "s3") as unknown as {
+        messages: { parts: Record<string, unknown>[] }[];
+      } | null;
+      const parts = new Map(
+        detail?.messages.flatMap((m) => m.parts).map((p) => [String(p.id), p]),
+      );
+      assert.deepEqual(parts.get("fNamed"), {
+        id: "fNamed",
+        type: "file",
+        time_created: 1,
+        filename: "shot.png",
+        mime: "image/png",
+      });
+      assert.equal(parts.get("fSource")?.filename, "src/a.ts");
+      assert.equal(parts.get("fUrl")?.filename, "file:///work/b.ts");
+      assert.equal(parts.get("fNone")?.filename, "");
+      assert.equal(String(parts.get("fLong")?.filename).length, 1000);
+      // 本体はどの経路でも応答に載らない
+      assert.equal(JSON.stringify(detail).includes("base64"), false);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("openDb / defaultDbPath", () => {
   it("opens the database read-only so every write fails", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocv-readonly-"));
