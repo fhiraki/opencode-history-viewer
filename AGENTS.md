@@ -43,7 +43,7 @@
 - 一覧の per-session 取得に全体 `ORDER BY`＋`LIMIT` を使わない（先頭セッションに枠を奪われる＋低速）。`session_id` 索引の効く window 関数で2発（user 先頭＋全体先頭）にバッチ化する。N+1 分割は 50件で約800ms のため避ける
 - `session.model` も JSON 文字列（`{"id","providerID","variant"}`。旧形式はプレーン文字列）。表示は `parseModel` 経由にし、生 JSON を出さない
 - モデル別のコスト集計は message 単位で行う（`session.model` は最終選択モデルのため、マルチモデルセッションの按分に使うと誤集計になる）
-- LIKE 検索は `escapeLike`（`%_\\`）＋ `ESCAPE '\\'` 必須。生 JSON への LIKE は `type` 等のキー名に当たるため、prefilter の後に表示対象フィールド（`$.text` / tool の `$.title`・`$.state` / `$.files`）だけを照合する。`$.text`・`$.title` は復号済み文字列なので素の語、prefilter と `$.state`・`$.files` は JSON テキストなので `jsonEscape` 済みの語で照合する（素の語だと `"foo"` や `C:\dir` が 0 件になる）
+- LIKE 検索は `escapeLike`（`%_\\`）＋ `ESCAPE '\\'` 必須。生 JSON への LIKE は `type` 等のキー名に当たるため、prefilter の後に表示対象フィールド（`$.text` / tool の title・input・error・output / `$.files`）だけを照合する。`$.state` を丸ごと照合しない（`output`・`completed` 等がほぼ全ツールに当たる）。title と output の選び方は `normalizePart` と揃える（`metadata.output` は output が空のときだけ）。text・title・error・output は復号済み文字列なので素の語、prefilter と input（`->` で取り出す）・`$.files` は JSON テキストなので `jsonEscape` 済みの語で照合する（素の語だと `"foo"` や `C:\dir` が 0 件になる）
 - 複数行を対象に `json_extract` するクエリは `withJsonGuard` で実行する。不正な JSON が1行あるだけで検索・Stats が 500、一覧プレビューが全滅するため、失敗時だけ `CASE WHEN json_valid(...)` で壊れた行を除いて再実行する。`json_valid` を常時付けない（解析が2回になり、ヒットの多い検索が約2倍遅くなる）。`AND json_valid(...)` は評価順が保証されないので使わない
 - 一覧・検索の `ORDER BY` には同値対策で `id DESC` を第2キーに付ける（`time_updated`・`time_created` は重複し得る）
 - 巨大 JSON を全行に `json_extract` しない。`part.data` は `{"type":...}` が先頭固定なので `substr(data,1,N)` の prefix 判定（prefix の substr は行全体を実体化しない）で絞り、文字列処理で取り出す。キー順が異なる非正規形だけ `json_extract` にフォールバックする（`getStats` の toolUsage）
@@ -52,7 +52,7 @@
 - 一覧プレビューは `substr(p.data,1,14) = '{"type":"text"'` を先頭に置き、tool 出力の JSON パースを避ける（実測 2.3 倍）
 - 巨大出力を返さない caps を維持する: 本文 8000・tool 入力 4000/出力 8000・**tool title 1000**・tool error と応答の error message 8000・検索は `json_extract` 抜き出し＋`substr`（text 8000・input 4000・error 8000・output/meta 8000・files 2000・title 1000）。1165発言セッションで約5MBになる
 - `file` パート（添付）は filename と mime だけを返す。`url` は data URL で本体を base64 のまま持つことがあるため返さない
-- `/api/sessions` の `from`/`to` は `s.time_created` で絞る（`getTimeline` の日別バケットと同一基準。`time_updated` にすると日クリックの件数がバーチャートとずれる）
+- `/api/sessions` の `from`/`to` は「期間内に作成したか、期間内に発言がある」セッションに絞る。`getTimeline` の日別セッション数と同一基準で、片方だけ変えると日クリックの件数がずれる（作成日だけだと、続きの発言しかない日の一覧が空になる）。`time_updated` は使わない。発言の有無は `message` の索引 `(session_id, time_created, id)` を使う `EXISTS` で引く。cost は二重に数えないよう作成日にだけ計上する
 - ただし **caps は表示・転送量の制限であり、検索の一致判定には掛からない**（text・tool input/output・title 共通の方針）。ヒット語が caps 外にある場合はスニペットはフィールド先頭を返す。片側だけ caps を掛けると判定と表示が食い違うので、方針を変えるなら全フィールドを揃えること
 - `getSessionDetail` は `message.data` を JS で全文 `JSON.parse` しない。SELECT 内の `json_extract` で role/agent/modelID/tokens/cost/finish と error の name・message を抜き（`$.error` 丸ごとは取らない。APIError は `data.responseBody` に応答本文を持つ）、本文 `data` カラムは SELECT に含めない（巨大メッセージで 0.4 秒の同期停止 → 0.06 秒。実測）。`part.data` は引き続き `parseJsonSafe`（ルートが null・非オブジェクトなら fallback）。ただし `json_extract` は**不正な JSON で throw** するため、その場合だけ従来の `SELECT data` ＋ `parseJsonSafe` 経路に try/catch でフォールバックする（1行の破損で detail 全体が 500 にならないように）
 - `json_extract` は JSON の true/false を 1/0、object/array を JSON テキストとして返す。message meta では bool・object が来ない前提（実 DB 34,968 行で該当 0 件を確認済み）。厳密な型が必要になったら `json_type` で吸収する
@@ -77,7 +77,7 @@
 ## UI（`public/`）
 - UI 文言は英語に統一（DB 由来のセッション内容を除く）。数値表示はコンパクト表記（`fmtCount`: k/M/B）。正確値は `title` 属性に `fmtExact`（`en-US` 3 桁区切り）で保持する
 - `message.data` の `tokens` の実形状は `{input, output, reasoning, cache:{read,write}}`（**`total` キーは無い**）。ヘッダのトークン表示は `shared/format.ts` の `tokensTotal`（input+output+reasoning の合計、`total` は旧形式フォールバック）を使い、0 のときは表示しない
-- タイムラインの日別絞り込み中（`state.timelineDay`）は一覧要求を `sort=created` にし、行の日付表示も `time_created` を使う（フィルタ基準と並び・表示を揃えないと「9/20 の一覧の先頭が別日の日付」に見える）
+- タイムラインの日別絞り込み中（`state.timelineDay`）は一覧要求を `sort=created` にし、行の日付表示も `Created` を付けて `time_created` を使う（並びと表示を揃える。前日以前から続けたセッションも載るため、何の日付かを明示する）
 - セッション詳細の構造は `.turn`（1往復）＞ `.msg` ＞ 回答カード（`.part.answer`）＋作業ログ（`details.worklog`）。回答なし assistant は `<details class="msg work-only">`（msg-head 一体型 summary）。`message.data.error` で終わった assistant は、回答が無くても通常の `.msg` にして `.part.msg-error` を作業ログの外に出す（パーツが無い発言でも消さない）。`.msg` はやり取りナビ（`buildNav`＋`resolveNavIndex`）のアンカーなので剥がさない。構造変更時はスクロール同期（`toggle`・`resize` での再同期）を確認する
 - シンタックスハイライトは highlight.js（必要言語のみ `highlight.ts` で登録＋esbuild バンドル）。Markdown 描画は marked（GFM）＋自前の安全化（生 HTML 無効化・URL スキーム制限＋相対 URL のリンク化拒否・コード描画は `highlightTokens`）。外部 CDN は CSP（`default-src 'self'`）で遮断されるため使えない
 - 生 HTML の無効化は marked の `html` と `text` の両レンダラーで行う。`<code>` 等の後ろにある閉じていないタグは `html` ではなく `escaped: true` の `text` として無加工で届くため、`text` 側の esc を外さない。ブロックの HTML は `.raw-html` で包んで改行と字下げを保つ

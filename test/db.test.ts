@@ -454,10 +454,70 @@ describe("searchParts snippet", () => {
       db.close();
     }
   });
+  it("matches only the tool fields that are displayed", () => {
+    const db = fixture();
+    try {
+      insertPart(db, "vTool", {
+        type: "tool",
+        tool: "edit",
+        callID: "zcallid",
+        state: {
+          status: "completed",
+          title: "ztitle",
+          input: { command: "zinput" },
+          output: 'zresult\nzline "zquoted"',
+          metadata: { output: "zhidden", diff: "zdiff" },
+          time: { start: 1, end: 2 },
+        },
+      });
+      insertPart(db, "vMeta", {
+        type: "tool",
+        tool: "bash",
+        state: {
+          status: "error",
+          input: 'say "zstring"',
+          error: "zerror",
+          metadata: { output: "zpartial" },
+        },
+      });
+      insertPart(db, "vTitle", {
+        type: "tool",
+        tool: "bash",
+        title: "zouter",
+        state: { title: "zinner", input: {}, output: "" },
+      });
+      const found = (q: string) =>
+        searchParts(db, { q }).hits.map((h) => h.part_id);
+      // 項目名・状態・表示しない付加情報には当たらない
+      for (const q of ["status", "completed", "metadata"]) {
+        assert.deepEqual(found(q), [], q);
+      }
+      // p6 は出力の本文に OUTPUTTAIL を含む。他のツールの項目名 output には当たらない
+      assert.deepEqual(found("output"), ["p6"]);
+      for (const q of ["zcallid", "zhidden", "zdiff", "zinner"]) {
+        assert.deepEqual(found(q), [], q);
+      }
+      // 改行の JSON 表記（\\n）を語の一部とみなさない
+      assert.deepEqual(found("nzline"), []);
+      // 画面に出るものはすべて見つかる
+      assert.deepEqual(found("ztitle"), ["vTool"]);
+      assert.deepEqual(found("zinput"), ["vTool"]);
+      assert.deepEqual(found("zresult"), ["vTool"]);
+      assert.deepEqual(found('"zquoted"'), ["vTool"]);
+      assert.deepEqual(found("zerror"), ["vMeta"]);
+      assert.deepEqual(found("zpartial"), ["vMeta"]);
+      assert.deepEqual(found('"zstring"'), ["vMeta"]);
+      assert.deepEqual(found("zouter"), ["vTitle"]);
+      // 語ごとに別の項目に当たってもよい
+      assert.deepEqual(found("ztitle zresult"), ["vTool"]);
+    } finally {
+      db.close();
+    }
+  });
   it("finds quotes and backslashes inside tool state and patch files", () => {
     const db = fixture();
     try {
-      // $.state / $.files は JSON テキストで返るため、中の " と \\ はエスケープ済み。
+      // input と files は JSON テキストで照合するため、中の " と \\ はエスケープ済み。
       // 素の語で照合すると、実在しても 0 件になっていた
       const long = "p".repeat(1000);
       insertPart(db, "qTool", {
@@ -649,7 +709,7 @@ describe("getTimeline", () => {
 });
 
 describe("listSessions from/to", () => {
-  it("filters on time_created so it matches getTimeline's day buckets", () => {
+  it("ignores time_updated so it matches getTimeline's day buckets", () => {
     const db = fixture();
     try {
       // time_created=日X・time_updated=日Y（X≠Y）のセッション
@@ -660,7 +720,7 @@ describe("listSessions from/to", () => {
          VALUES (?, ?, ?, ?, ?, ?)`,
       ).run("sDrift", "p1", "/tmp/x", "drift", dayX.getTime(), dayY.getTime());
 
-      // タイムラインは time_created でバケットするため日 X に計上され、日 Y には出ない
+      // 作成日の日 X に計上され、更新しただけ（発言なし）の日 Y には出ない
       const days = getTimeline(db);
       const entryX = days.find((d) => d.titles.includes("drift"));
       assert.ok(entryX);
@@ -693,7 +753,93 @@ describe("listSessions from/to", () => {
     }
   });
 
-  it("keeps the day range on time_created for any sort and orders by created when asked", () => {
+  it("includes sessions that were continued on that day, like getTimeline", () => {
+    const db = fixture();
+    try {
+      // s1（9/17 作成・p1）を 9/18 に続け、9/19 には s2 と同じ日にも続ける
+      const say = db.prepare(
+        `INSERT INTO message (id, session_id, time_created, time_updated, data)
+         VALUES (?, 's1', ?, ?, '{"role":"user"}')`,
+      );
+      for (const [id, at] of [
+        ["c1", new Date(2026, 8, 18, 0, 0)],
+        ["c2", new Date(2026, 8, 18, 23, 59, 59, 999)],
+        ["c3", new Date(2026, 8, 19, 8, 0)],
+      ] as [string, Date][]) {
+        say.run(id, at.getTime(), at.getTime());
+      }
+      const idsOn = (day: number, project = "") =>
+        listSessions(db, {
+          from: new Date(2026, 8, day).getTime(),
+          to: new Date(2026, 8, day, 23, 59, 59, 999).getTime(),
+          sort: "created",
+          project,
+        }).sessions.map((s) => String(s.id));
+      assert.deepEqual(idsOn(17), ["s1"]);
+      assert.deepEqual(idsOn(18), ["s1"]);
+      assert.deepEqual(idsOn(19), ["s2", "s1"]);
+      assert.deepEqual(idsOn(18, "p2"), []);
+      assert.deepEqual(idsOn(21), []);
+
+      // タイムラインの件数・タイトルは、どの日も一覧と一致する
+      const days = getTimeline(db);
+      for (const d of [17, 18, 19, 20]) {
+        const day = dayOf(days, dayStr(new Date(2026, 8, d)));
+        assert.equal(day.sessions, idsOn(d).length, `9/${d}`);
+      }
+      const on18 = dayOf(days, dayStr(new Date(2026, 8, 18)));
+      assert.equal(on18.messages, 2);
+      assert.deepEqual(on18.titles, ["first"]);
+      // cost は作成日にだけ計上し、続けた日に二重で数えない
+      assert.equal(on18.cost, 0);
+      assert.equal(dayOf(days, dayStr(new Date(2026, 8, 17))).cost, 1.25);
+      const on19 = dayOf(days, dayStr(new Date(2026, 8, 19)));
+      assert.deepEqual(on19.titles, ["second", "first"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("applies an open-ended range to both creation and messages", () => {
+    const db = fixture();
+    try {
+      const at = new Date(2026, 8, 25, 12, 0).getTime();
+      db.prepare(
+        `INSERT INTO message (id, session_id, time_created, time_updated, data)
+         VALUES ('late', 's1', ?, ?, '{"role":"user"}')`,
+      ).run(at, at);
+      const ids = (opts: { from?: number; to?: number }) =>
+        listSessions(db, { ...opts, sort: "created" }).sessions.map((s) =>
+          String(s.id),
+        );
+      assert.deepEqual(ids({ from: new Date(2026, 8, 20).getTime() }), [
+        "s3",
+        "s1",
+      ]);
+      assert.deepEqual(ids({ to: new Date(2026, 8, 18).getTime() }), ["s1"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("counts messages of a missing session without counting a session", () => {
+    const db = fixture();
+    try {
+      const at = new Date(2026, 8, 23, 12, 0).getTime();
+      db.prepare(
+        `INSERT INTO message (id, session_id, time_created, time_updated, data)
+         VALUES ('orphan', 'gone', ?, ?, '{"role":"user"}')`,
+      ).run(at, at);
+      const day = dayOf(getTimeline(db), dayStr(new Date(2026, 8, 23)));
+      assert.equal(day.sessions, 0);
+      assert.equal(day.messages, 1);
+      assert.deepEqual(day.titles, []);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps the day range for any sort and orders by created when asked", () => {
     const db = fixture();
     try {
       const dayX = new Date(2026, 8, 18, 12, 0);
@@ -721,7 +867,7 @@ describe("listSessions from/to", () => {
         byCreated.sessions.map((s) => String(s.id)),
         ["sB", "sA"],
       );
-      // sort を created に変えても絞り込み対象は変わらない（from/to は常に time_created）
+      // 並び順を変えても絞り込み対象は変わらない
       const byUpdated = listSessions(db, { from: start, to, sort: "updated" });
       assert.deepEqual(
         byUpdated.sessions.map((s) => String(s.id)),

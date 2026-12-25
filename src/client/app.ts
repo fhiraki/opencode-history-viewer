@@ -297,8 +297,8 @@ async function loadSessions() {
     const end = new Date(`${state.timelineDay}T23:59:59.999`).getTime();
     params.set("from", String(start));
     params.set("to", String(end));
-    // from/to は time_created 基準（getTimeline のバケットと同じ）。フィルタ基準と
-    // 並び・表示を揃えないと「9/20 で絞った一覧の先頭が別日の日付」に見えるため created 固定。
+    // from/to は、その日に作成したか発言があるセッションに絞る（getTimeline と同じ基準）。
+    // 並びと日付表示は作成日に揃える。更新順のままだと、一覧の先頭に別日の更新日時が並ぶ
     params.set("sort", "created");
   }
   let data: { sessions: SessionItem[]; total: number; home?: string };
@@ -365,7 +365,7 @@ function renderSessionList() {
     b.innerHTML = `
       <span class="msg-badge" title="${fmtExact(s.messageCount)} messages"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11v6.5H8.2L5 12.5v-2.5H2.5z" /></svg>${fmtCount(s.messageCount)}</span>
       <span class="title">${esc(s.title || "(Untitled)")}</span>
-      <span class="meta">${esc(shortenHome(s.directory || "", state.home))} · ${fmtTime(state.timelineDay ? s.time_created : s.time_updated)}</span>
+      <span class="meta">${esc(shortenHome(s.directory || "", state.home))} · ${state.timelineDay ? `Created ${fmtTime(s.time_created)}` : fmtTime(s.time_updated)}</span>
       ${s.preview ? `<span class="preview">${esc(s.preview.slice(0, 160))}</span>` : ""}`;
     b.addEventListener("click", () => selectSession(s.id));
     el.appendChild(b);

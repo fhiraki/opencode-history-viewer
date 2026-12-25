@@ -216,15 +216,22 @@ export function listSessions(
     where.push(`s.project_id = ?`);
     params.push(project);
   }
-  // タイムラインの日別集計（getTimeline）は time_created でバケットしているため、
-  // 日クリックの from/to を time_updated で絞ると日付と件数がずれる。created 統一する。
-  if (from) {
-    where.push(`s.time_created >= ?`);
-    params.push(Number(from));
-  }
-  if (to) {
-    where.push(`s.time_created <= ?`);
-    params.push(Number(to));
+  // 期間内に作成したか、期間内に発言があるセッション。タイムラインの日別セッション数
+  // （getTimeline）と同じ基準にし、日クリックの件数を一致させる（time_updated は使わない）。
+  // 発言の有無は message の索引 (session_id, time_created, id) で引ける
+  const range: [string, number][] = [];
+  if (from) range.push([">=", Number(from)]);
+  if (to) range.push(["<=", Number(to)]);
+  if (range.length) {
+    const inRange = (column: string): string =>
+      range.map(([op]) => `${column} ${op} ?`).join(" AND ");
+    where.push(
+      `((${inRange("s.time_created")}) OR EXISTS (
+         SELECT 1 FROM message rm
+         WHERE rm.session_id = s.id AND ${inRange("rm.time_created")}))`,
+    );
+    const bounds = range.map(([, value]) => value);
+    params.push(...bounds, ...bounds);
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   // 同一タイムスタンプの行があっても順序が揺れないよう id を第2キーにする
@@ -575,16 +582,21 @@ export function searchParts(
 
   // 生 JSON への LIKE は "type" / "state" 等のキー名にも当たるため、
   // 安価な prefilter（p.data LIKE）で候補を絞ってから表示対象フィールドだけを照合する。
-  // tool は表示される state（input/output/metadata 等）全体、patch は files が対象。
-  // fieldCond は ? を4個取り、termConds は prefilter を含め1語あたり5パラメータになる。
-  // $.text / $.title は json_extract が復号済みの文字列を返すため素の語で照合するが、
-  // $.state / $.files は JSON テキストのまま返り " や \ がエスケープされているため、
-  // prefilter と同じ JSON 表記の語で照合する（素の語だと `"foo"` や `C:\dir` が外れる）。
+  // tool は画面に出る title / input / error / output だけを見る。$.state を丸ごと照合すると
+  // status や output 等のキー名・値と、表示しない metadata にまで当たる。title と output の
+  // 選び方は normalizePart に合わせる（metadata.output は output が無いときだけ表示する）。
+  // fieldCond は ? を6個取り、termConds は prefilter を含め1語あたり7パラメータになる。
+  // text / title / error / output は json_extract が復号済みの文字列を返すため素の語で照合する。
+  // input / files は JSON テキストで " や \ がエスケープされているため、prefilter と同じ
+  // JSON 表記の語で照合する（素の語だと `"foo"` や `C:\dir` が外れる）。input は文字列の
+  // こともあり、json_extract だと復号されるため、常に JSON 表記を返す -> で取り出す。
   const fieldCond = `(
       (json_extract(p.data, '$.type') IN ('text','reasoning') AND json_extract(p.data, '$.text') LIKE ? ESCAPE '\\')
       OR (json_extract(p.data, '$.type') = 'tool' AND (
-        COALESCE(json_extract(p.data, '$.title'), '') LIKE ? ESCAPE '\\'
-        OR json_extract(p.data, '$.state') LIKE ? ESCAPE '\\'
+        COALESCE(NULLIF(json_extract(p.data, '$.title'), ''), json_extract(p.data, '$.state.title')) LIKE ? ESCAPE '\\'
+        OR (p.data -> '$.state.input') LIKE ? ESCAPE '\\'
+        OR json_extract(p.data, '$.state.error') LIKE ? ESCAPE '\\'
+        OR COALESCE(NULLIF(json_extract(p.data, '$.state.output'), ''), json_extract(p.data, '$.state.metadata.output')) LIKE ? ESCAPE '\\'
       ))
       OR (json_extract(p.data, '$.type') = 'patch' AND json_extract(p.data, '$.files') LIKE ? ESCAPE '\\')
     )`;
@@ -598,8 +610,16 @@ export function searchParts(
     const pattern = `%${escapeLike(t)}%`;
     // 生 JSON では " や \ がエスケープされているため prefilter 側も JSON 表記に合わせる
     const jsonPattern = `%${escapeLike(jsonEscape(t))}%`;
-    // 並び: prefilter, $.text, $.title, $.state, $.files
-    return [jsonPattern, pattern, pattern, jsonPattern, jsonPattern];
+    // 並び: prefilter, text, title, input, error, output, files
+    return [
+      jsonPattern,
+      pattern,
+      pattern,
+      jsonPattern,
+      pattern,
+      pattern,
+      jsonPattern,
+    ];
   });
   const projCond = project ? `AND s.project_id = ?` : "";
   if (project) params.push(project);
@@ -730,78 +750,46 @@ export function getTimeline(
   const { project = "" } = opts;
   // 全行を JS に載せず SQL 側で日別集計する（message 件数が増えても転送量は日数分）。
   // 日付境界はサーバーローカル日付（'localtime'）で切る。
-  const sCond = project ? `WHERE project_id = ?` : "";
-  const sParams: string[] = project ? [project] : [];
-  const sessionDays = db
+  // セッションは「その日に作成したか、その日に発言がある」ものを数える。作成日だけで
+  // 数えると、前日から続けたセッションしかない日が 0 件になり、クリックしても空になる。
+  // 基準は listSessions の from/to と揃える。cost は二重に数えないよう作成日にだけ計上する。
+  // 日×セッションに畳んでから数えるため、message の走査は1回で済む
+  const rows = db
     .prepare(
-      `SELECT date(time_created / 1000, 'unixepoch', 'localtime') AS day,
-        COUNT(*) AS sessions, COALESCE(SUM(cost), 0) AS cost
-       FROM session ${sCond} GROUP BY day`,
-    )
-    .all(...sParams);
-  const mCond = project
-    ? `JOIN session s ON s.id = m.session_id WHERE s.project_id = ?`
-    : "";
-  const mParams: string[] = project ? [project] : [];
-  const messageDays = db
-    .prepare(
-      `SELECT date(m.time_created / 1000, 'unixepoch', 'localtime') AS day,
-        COUNT(*) AS messages
-       FROM message m ${mCond} GROUP BY day`,
-    )
-    .all(...mParams);
-  const tCond = project ? `WHERE project_id = ?` : "";
-  const tParams: string[] = project ? [project] : [];
-  const titleRows = db
-    .prepare(
-      `SELECT day, title FROM (
-         SELECT date(time_created / 1000, 'unixepoch', 'localtime') AS day, title,
+      `WITH pairs AS (
+         SELECT day, sid, SUM(created) AS created, SUM(messages) AS messages FROM (
+           SELECT date(time_created / 1000, 'unixepoch', 'localtime') AS day,
+             id AS sid, 1 AS created, 0 AS messages
+           FROM session
+           UNION ALL
+           SELECT date(time_created / 1000, 'unixepoch', 'localtime') AS day,
+             session_id AS sid, 0 AS created, 1 AS messages
+           FROM message
+         ) WHERE day IS NOT NULL GROUP BY day, sid
+       ), ranked AS (
+         SELECT pairs.day, pairs.messages, s.id AS sid, s.title,
+           CASE WHEN pairs.created THEN s.cost END AS cost,
            ROW_NUMBER() OVER (
-             PARTITION BY date(time_created / 1000, 'unixepoch', 'localtime')
-             ORDER BY time_created DESC, id DESC
+             PARTITION BY pairs.day ORDER BY s.time_created DESC, s.id DESC
            ) AS rn
-         FROM session ${tCond}
-       ) WHERE rn <= 5 ORDER BY day, rn`,
+         FROM pairs LEFT JOIN session s ON s.id = pairs.sid
+         ${project ? "WHERE s.project_id = ?" : ""}
+       )
+       SELECT day, COUNT(sid) AS sessions, SUM(messages) AS messages,
+         COALESCE(SUM(cost), 0) AS cost,
+         json_group_array(title ORDER BY rn) FILTER (WHERE rn <= 5) AS titles
+       FROM ranked GROUP BY day ORDER BY day DESC`,
     )
-    .all(...tParams);
-
-  const byDay = new Map<
-    string,
-    {
-      date: string;
-      sessions: number;
-      messages: number;
-      cost: number;
-      titles: string[];
-    }
-  >();
-  const entry = (day: unknown) => {
-    const k = typeof day === "string" ? day : "";
-    if (!k) return null;
-    let e = byDay.get(k);
-    if (!e) {
-      e = { date: k, sessions: 0, messages: 0, cost: 0, titles: [] };
-      byDay.set(k, e);
-    }
-    return e;
-  };
-  for (const s of sessionDays) {
-    const e = entry(s.day);
-    if (!e) continue;
-    e.sessions += Number(s.sessions || 0);
-    e.cost += Number(s.cost || 0);
-  }
-  for (const m of messageDays) {
-    const e = entry(m.day);
-    if (!e) continue;
-    e.messages += Number(m.messages || 0);
-  }
-  for (const t of titleRows) {
-    const e = entry(t.day);
-    if (!e || e.titles.length >= 5) continue;
-    if (t.title != null && t.title !== "") e.titles.push(String(t.title));
-  }
-  return [...byDay.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+    .all(...(project ? [project] : []));
+  return rows.map((r) => ({
+    date: String(r.day),
+    sessions: Number(r.sessions),
+    messages: Number(r.messages),
+    cost: Number(r.cost),
+    titles: parseJsonSafe<unknown[]>(r.titles, []).filter(
+      (t): t is string => typeof t === "string" && t !== "",
+    ),
+  }));
 }
 
 export function getStats(db: DatabaseSync): {
