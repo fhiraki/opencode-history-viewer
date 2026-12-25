@@ -439,6 +439,42 @@ describe("createHandler", () => {
     });
   });
 
+  it("returns 404 for existing directories instead of index.html", async () => {
+    await withServer(async (base, _port, publicDir) => {
+      await fsp.mkdir(path.join(publicDir, "assets"));
+      for (const target of ["/assets", "/assets/"]) {
+        const res = await fetch(`${base}${target}`);
+        assert.equal(res.status, 404, target);
+        assert.ok(!(await res.text()).includes("<title>test"));
+      }
+      // 配下の存在しない拡張子なしパスと、長すぎて存在し得ない名前は従来どおり
+      for (const target of ["/assets/nope", `/${"a".repeat(300)}`]) {
+        const res = await fetch(`${base}${target}`);
+        assert.equal(res.status, 200, target.slice(0, 20));
+      }
+    });
+  });
+
+  it("returns 500 instead of index.html when a path cannot be checked", async (t) => {
+    await withServer(async (base, _port, publicDir) => {
+      if (typeof process.getuid !== "function" || process.getuid() === 0) {
+        t.skip("needs a non-root uid for chmod to make a directory unreadable");
+        return;
+      }
+      const locked = path.join(publicDir, "locked");
+      await fsp.mkdir(locked);
+      await fsp.chmod(locked, 0o000);
+      try {
+        const res = await fetch(`${base}/locked/page`);
+        assert.equal(res.status, 500);
+        assert.match(res.headers.get("content-type") ?? "", /text\/plain/);
+        assert.ok(!(await res.text()).includes("<title>test"));
+      } finally {
+        await fsp.chmod(locked, 0o755);
+      }
+    });
+  });
+
   it("rejects protocol-relative (//) request targets with 400", async () => {
     await withServer(async (_base, port) => {
       // "//api/nope" は new URL で "http://api/nope" と解釈され pathname が

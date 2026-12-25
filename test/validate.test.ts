@@ -17,6 +17,9 @@ describe("parsePort", () => {
     assert.equal(parsePort("0"), 8083);
     assert.equal(parsePort("70000"), 8083);
     assert.equal(parsePort("abc"), 8083);
+    // 切り捨てると 0（OS が選ぶ任意のポート）になる値も既定に戻す
+    assert.equal(parsePort("0.5"), 8083);
+    assert.equal(parsePort("-1"), 8083);
   });
   it("floors valid ports", () => {
     assert.equal(parsePort("3000"), 3000);

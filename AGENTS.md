@@ -30,7 +30,7 @@
 ## HTTP（`src/handler.ts`）
 - `Host` がループバック（`127.0.0.1` / `localhost` / `[::1]`、ポート付き可）でなければ全ルート（API・静的・SPA フォールバック）で 403。DNS rebinding 対策。ルーティングの先頭に置く
 - メソッドは GET/HEAD のみ。それ以外は 405 + `Allow: GET, HEAD`。HEAD はステータス・ヘッダ・Content-Length を GET と同じにしてボディだけ捨てる
-- 拡張子付きの欠落パスは 404（SPA フォールバックしない＝ビルド漏れを無言で隠さない）。フォールバックは「stat で不在と確認した拡張子なしパス」だけ
+- 拡張子付きの欠落パスは 404（SPA フォールバックしない＝ビルド漏れを無言で隠さない）。フォールバックは「stat で不在と確認した拡張子なしパス」だけ。実在するディレクトリは 404、不在以外の stat エラー（EACCES 等）は 500
 - stat 成功後の read 失敗（EACCES/EIO）は 500。index.html の 200 に化けさせない
 - プレーン応答（400/403/404/405/500）は `sendText` 経由にし、`Content-Type: text/plain; charset=utf-8` と `SECURITY_HEADERS` を必ず付ける
 - `//` 始まりのリクエストターゲットは `parseQuery` の前に 400（`new URL` がプロトコル相対 URL と解釈し pathname を取り違える）
@@ -80,7 +80,8 @@
 - タイムラインの日別絞り込み中（`state.timelineDay`）は一覧要求を `sort=created` にし、行の日付表示も `time_created` を使う（フィルタ基準と並び・表示を揃えないと「9/20 の一覧の先頭が別日の日付」に見える）
 - セッション詳細の構造は `.turn`（1往復）＞ `.msg` ＞ 回答カード（`.part.answer`）＋作業ログ（`details.worklog`）。回答なし assistant は `<details class="msg work-only">`（msg-head 一体型 summary）。`message.data.error` で終わった assistant は、回答が無くても通常の `.msg` にして `.part.msg-error` を作業ログの外に出す（パーツが無い発言でも消さない）。`.msg` はやり取りナビ（`buildNav`＋`resolveNavIndex`）のアンカーなので剥がさない。構造変更時はスクロール同期（`toggle`・`resize` での再同期）を確認する
 - シンタックスハイライトは highlight.js（必要言語のみ `highlight.ts` で登録＋esbuild バンドル）。Markdown 描画は marked（GFM）＋自前の安全化（生 HTML 無効化・URL スキーム制限＋相対 URL のリンク化拒否・コード描画は `highlightTokens`）。外部 CDN は CSP（`default-src 'self'`）で遮断されるため使えない
-- 生 HTML の無効化は marked の `html` と `text` の両レンダラーで行う。`<code>` 等の後ろにある閉じていないタグは `html` ではなく `escaped: true` の `text` として無加工で届くため、`text` 側の esc を外さない
+- 生 HTML の無効化は marked の `html` と `text` の両レンダラーで行う。`<code>` 等の後ろにある閉じていないタグは `html` ではなく `escaped: true` の `text` として無加工で届くため、`text` 側の esc を外さない。ブロックの HTML は `.raw-html` で包んで改行と字下げを保つ
+- コードフェンスの言語名は情報文字列の先頭の語だけを使う（`ts title="a.ts"` 等）。言語の表は `lookupLang` で引く（素の `table[key]` は `constructor` 等で関数を返し、発言全体が未整形になる）
 - タブのスライド式インジケーターは JS で位置計算（`moveTabIndicator`）＋ CSS transition。`resize` と `document.fonts.ready` でも再計算する
 - 検索語の `<mark>` 化はエスケープ後の HTML に対して行うため、`termMarker` で実体参照（`&lt;` 等）を読み飛ばす（`lt` の検索で `<` が `&lt;` と表示されるのを防ぐ）。別の置換を足さない
 - `state.project` の変更は `setProject` 経由で行う（一覧と検索の両方のページ位置を戻し、選択欄と Search・Timeline の `.project-scope`〔絞り込み中の表示兼解除ボタン〕を揃える）

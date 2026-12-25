@@ -58,7 +58,7 @@ If the DB file is missing, the server exits with an error and tells you to set `
 ### Features
 
 - **Sessions**: filter by title / directory / project, sorted by updated or created. Selecting a session replays the conversation, tool calls, and reasoning steps in chronological order, including the error text of failed tools and of responses that ended in an API error or were aborted. Attachments are listed by file name and type only.
-- **Search**: full-text search over message bodies, tool inputs/outputs, reasoning text, tool titles, and patch file lists (space-separated terms are ANDed). Click a result to jump to the session with the match highlighted. Returning to the tab keeps the results; press Search again, or Reload in Sessions, to refresh them.
+- **Search**: full-text search over message bodies, tool inputs/outputs, reasoning text, tool titles, and patch file lists (space-separated terms are ANDed; only the first 8 terms are used). Click a result to jump to the session with the match highlighted. Returning to the tab keeps the results; press Search again, or Reload in Sessions, to refresh them.
 - **Timeline**: per-day counts of sessions, messages, and cost. Click a day to filter the session list.
 - The project selected in Sessions also applies to Search and Timeline. Both tabs show its name; click it to go back to all projects.
 - **Stats**: totals for sessions / messages / cost / tokens, plus per-project, per-model, and top-tools breakdowns.
@@ -180,7 +180,7 @@ DB ファイルが存在しない場合、サーバーはエラーを表示し�
 ### 機能
 
 - **セッション**: タイトル・ディレクトリ・プロジェクトで絞り込み、更新順／作成順に一覧表示。選択すると当時の会話・ツール呼び出し・推論過程を時系列で再現します。失敗したツールのエラー内容と、API エラーや中断で終わった応答の理由も表示します。添付ファイルは名前と種類だけを表示します
-- **検索**: 本文・ツール入出力・推論テキスト・ツールタイトル・パッチのファイル一覧から全文検索（スペース区切りは AND）。結果クリックで該当セッションへジャンプしハイライト表示します。タブを戻っても結果は残ります。更新するには Search をもう一度押すか、Sessions の Reload を押します
+- **検索**: 本文・ツール入出力・推論テキスト・ツールタイトル・パッチのファイル一覧から全文検索（スペース区切りは AND。使うのは先頭の8語まで）。結果クリックで該当セッションへジャンプしハイライト表示します。タブを戻っても結果は残ります。更新するには Search をもう一度押すか、Sessions の Reload を押します
 - **タイムライン**: 日別にセッション数・発言数・コストを集計。日をクリックするとその日のセッションに絞り込めます
 - セッションで選んだプロジェクトは、検索とタイムラインにも適用されます。両方のタブにプロジェクト名が表示され、クリックするとすべてのプロジェクトに戻ります
 - **統計**: 総セッション数・メッセージ数・コスト・トークン、プロジェクト別・モデル別集計、ツール利用 TOP を表示します

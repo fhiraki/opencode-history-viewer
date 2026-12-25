@@ -129,6 +129,15 @@ export const EXT_TO_LANG: Record<string, string> = {
   kts: "kotlin",
 };
 
+// 履歴由来の語で表を引く。素の table[key] は "constructor" 等で Object.prototype の
+// 関数を返し、後段の文字列処理が例外になる（発言全体が未整形で表示される）
+function lookupLang(
+  table: Record<string, string>,
+  key: string,
+): string | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 // highlight.js の言語 ID への読み替え（html は xml として登録されている）
 function hljsId(canonical: string): string {
   return canonical === "html" ? "xml" : canonical;
@@ -153,7 +162,7 @@ export function highlightTokens(raw: string, lang: string): string {
 
 export function normalizeLang(info: string, code: string): string {
   if (info) {
-    const alias = LANG_ALIASES[info];
+    const alias = lookupLang(LANG_ALIASES, info);
     if (alias) return alias;
     if (isSupported(info)) return info;
     return "plaintext";
@@ -254,15 +263,20 @@ marked.use({
   gfm: true,
   renderer: {
     code({ text, lang }) {
-      const language = normalizeLang((lang || "").trim().toLowerCase(), text);
+      // lang は `ts title="a.ts"` や `js {1,3}` のように属性まで含む。先頭の言語名だけ使う
+      const info = (lang || "").trim().split(/[\s{]/, 1)[0];
+      const language = normalizeLang(info.toLowerCase(), text);
       const label = language === "plaintext" ? "TEXT" : language.toUpperCase();
       return `<div class="codeblock"><div class="codelang">${esc(label)}</div><pre><code class="hljs language-${esc(language)}">${highlightTokens(text, language)}</code></pre></div>`;
     },
     codespan({ text }) {
       return `<code class="ic">${esc(text)}</code>`;
     },
-    html({ text }) {
-      return esc(text);
+    html({ text, block }) {
+      // 行の途中のタグは前後の文に続ける。複数行のまとまりは、改行と字下げを保つ要素で包む
+      return block
+        ? `<div class="raw-html">${esc(text.trimEnd())}</div>`
+        : esc(text);
     },
     // marked は <code> / <pre> / <kbd> / <script> の開始タグ以降のテキストを「生 HTML の
     // 内側」とみなし、escaped: true を付けて無加工で出力する。">" で閉じていないタグは
@@ -344,7 +358,7 @@ export function toolOutputLang(p: ToolPartLike): string {
       typeof filePath === "string" ? filePath.split(/[\\/]/).pop() || "" : "";
     const dot = base.lastIndexOf(".");
     const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
-    return (ext && EXT_TO_LANG[ext]) || "plaintext";
+    return lookupLang(EXT_TO_LANG, ext) ?? "plaintext";
   } catch {
     return "plaintext";
   }

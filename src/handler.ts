@@ -76,6 +76,12 @@ export function isLoopbackHost(host: string | undefined): boolean {
   return LOOPBACK_HOSTS.has(name);
 }
 
+/** その名前のファイルが存在しないことを示す stat のエラーか（長すぎる名前も存在し得ない） */
+function isMissingPathError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR" || code === "ENAMETOOLONG";
+}
+
 export interface HandlerOptions {
   /** 静的ファイルのルート（public/） */
   publicDir: string;
@@ -258,14 +264,22 @@ export function createHandler(
       let stat: fs.Stats | null = null;
       try {
         stat = await fsp.stat(resolved);
-      } catch {
-        stat = null;
+      } catch (err) {
+        // 不在と確認できたときだけ下の規則へ進む。権限や I/O のエラーまで不在扱いに
+        // すると、障害が index.html の 200 に化けて隠れる
+        if (!isMissingPathError(err)) {
+          console.error(`[static] stat failed: ${resolved}`, err);
+          return sendText(res, 500, "Internal Server Error");
+        }
       }
       if (stat?.isFile()) {
         const inside = await isInsidePublic(resolved);
         if (inside === false) return sendText(res, 403, "Forbidden");
         if (inside === true) return sendFile(res, resolved);
         // realpath に失敗 → 在り処が消えた扱いにして下の規則へ
+      } else if (stat) {
+        // 実在するディレクトリ等は配信できるファイルではなく、SPA の経路でもない
+        return sendText(res, 404, "Not Found");
       }
       // 拡張子付きのパスがファイルとして存在しない場合は SPA フォールバックしない
       // （/dist/app.js のビルド漏れ等を index.html の 200 で無言に隠さないため）

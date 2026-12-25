@@ -4,9 +4,10 @@ import path from "node:path";
 // server.ts から切り出し、test/ から直接 import して検証できるようにする。
 
 export function parsePort(raw: string | undefined, fallback = 8083): number {
-  const n = Number(raw ?? fallback);
-  if (!Number.isFinite(n) || n <= 0 || n > 65535) return fallback;
-  return Math.floor(n);
+  // 切り捨ててから判定する。先に判定すると 0.5 が 0（OS が選ぶ任意のポート）になる
+  const n = Math.floor(Number(raw ?? fallback));
+  if (!Number.isFinite(n) || n < 1 || n > 65535) return fallback;
+  return n;
 }
 
 /**

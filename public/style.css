@@ -674,7 +674,7 @@ details.part summary::before {
   color: var(--accent);
   transition: transform 0.15s ease;
 }
-details.part[open] summary::before {
+details.part[open] > summary::before {
   transform: rotate(90deg);
 }
 details.part.worklog {
@@ -1082,6 +1082,11 @@ tbody tr:hover td {
 }
 .prose p {
   margin: 0 0 8px;
+}
+/* 本文に貼り付けた HTML（文字として表示）。改行と字下げを保つ */
+.prose .raw-html {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
 }
 .prose h1,
 .prose h2,

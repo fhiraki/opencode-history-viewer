@@ -19,6 +19,9 @@ describe("normalizeLang", () => {
   });
   it("falls back to plaintext for unknown tags", () => {
     assert.equal(normalizeLang("foobar", "hello"), "plaintext");
+    // Object.prototype のプロパティ名を言語名として引き当てない
+    assert.equal(normalizeLang("constructor", "x"), "plaintext");
+    assert.equal(normalizeLang("__proto__", "x"), "plaintext");
   });
   it("auto-detects JSON and diff", () => {
     assert.equal(normalizeLang("", '{"a": 1}'), "json");
@@ -173,6 +176,18 @@ describe("renderProse", () => {
     assert.match(out, /codelang">JAVASCRIPT/);
     assert.match(out, /hljs-keyword/);
   });
+  it("ignores attributes after the fence language", () => {
+    for (const info of ['ts title="a.ts"', "ts {1,3}", "TS{1,3}", "ts\tx"]) {
+      const out = renderProse(`\`\`\`${info}\nconst x = 1;\n\`\`\``, []);
+      assert.match(out, /codelang">TYPESCRIPT</, info);
+      assert.match(out, /hljs-keyword/, info);
+    }
+  });
+  it("keeps the rest of the message formatted after an odd fence language", () => {
+    const out = renderProse("```constructor\nx\n```\n\n**b**", []);
+    assert.match(out, /codelang">TEXT</);
+    assert.match(out, /<strong>b<\/strong>/);
+  });
   it("renders inline code spans", () => {
     assert.equal(
       renderProse("use `fmtCount` here", []).includes('class="ic"'),
@@ -265,6 +280,18 @@ describe("renderProse markdown", () => {
     assert.equal(out.includes("<script>"), false);
     assert.match(out, /&lt;script&gt;/);
   });
+  it("keeps line breaks and indentation of pasted HTML blocks", () => {
+    const out = renderProse("<div>\n  <p>hi</p>\n</div>\n\nnext", ["hi"]);
+    assert.equal(
+      out.trim(),
+      '<div class="raw-html">&lt;div&gt;\n  &lt;p&gt;<mark>hi</mark>&lt;/p&gt;\n&lt;/div&gt;</div><p>next</p>',
+    );
+    // 文の途中のタグは文に続けたまま表示する
+    assert.equal(
+      renderProse("a <b>x</b> c", []).trim(),
+      "<p>a &lt;b&gt;x&lt;/b&gt; c</p>",
+    );
+  });
   it("escapes unclosed tags that follow a raw code-like tag", () => {
     // marked は <code> 等の後ろを escaped 済みテキストとして素通しする。閉じていない
     // タグは後続の </p> の ">" で完成し、本物の要素として挿入されてしまっていた
@@ -310,6 +337,13 @@ describe("toolOutputLang", () => {
     assert.equal(toolOutputLang({ tool: "bash", input: "{}" }), "plaintext");
     assert.equal(toolOutputLang({ tool: "read", input: "!!!" }), "plaintext");
     assert.equal(toolOutputLang({}), "plaintext");
+    assert.equal(
+      toolOutputLang({
+        tool: "read",
+        input: '{"filePath":"/a/b.constructor"}',
+      }),
+      "plaintext",
+    );
   });
 });
 
